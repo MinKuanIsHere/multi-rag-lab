@@ -11,7 +11,8 @@ from rag_api.models import ModelSpec
 
 from . import figures
 from .figures import LABELS
-from .findings import INPUT_TYPES, METHODS, hit1, page_reference_mismatches, rrf_finding, worked_examples
+from .findings import (INPUT_TYPES, METHODS, STAGES, hit1, page_reference_mismatches, rerank_effect, rrf_finding,
+                       stage_hit1, tradeoff, worked_examples)
 from .report import textless_pages
 
 TOP_N = 5  # pages retrieved per method (rag_api.config.RETRIEVE_N)
@@ -32,9 +33,9 @@ def _rank(rank: int | None) -> str:
 def page_reference_sentence(item: dict) -> str:
     ranks = ", ".join(f"{LABELS[m]} {_rank(item['ranks'].get(m))}" for m in METHODS if m in item["ranks"])
     return (f"Question {_esc(item['id'])} refers to “Page {item['mentioned']}” but the evidence is "
-            f"{_pages(item['gold_pages'])}: printed page numbers differ from PDF page order, and vectors carry no "
-            f"page numbers, so the reference does not guide retrieval. Page metadata (file, page number) is stored "
-            f"and shown with every hit. Gold page: {ranks}.")
+            f"{_pages(item['gold_pages'])}: printed page numbers differ from PDF page order (for example on a "
+            f"two-page spread). Vectors carry no page numbers, so only the page-reference rule can use it: the PDF "
+            f"page and pages printed with that number join the rerank candidates. Gold page: {ranks}.")
 
 
 def rrf_sentence(f: dict) -> str:
@@ -77,7 +78,8 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
     first = [r for r in results or [] if r["round"] == 1]
     tokens = {m: median(r["tokens_in"] for r in results if r["method"] == m)
               for m in METHODS if have and any(r["method"] == m for r in results)}
-    rrf = rrf_finding(results, gold, textless) if have else None
+    stages = stage_hit1(results, gold) if have else {}
+    rrf = rrf_finding(results, gold, textless) if have and not stages else None  # v3 data only; v4 measures fusion
     refs = page_reference_mismatches(results, gold) if have else []
 
     if have:
@@ -91,6 +93,11 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
         if rrf:
             highlights.append(_esc(f"Mixed RAG fell behind on {rrf['input_type']} questions: {rrf['n']} of "
                                    f"{rrf['total']} pages in {rrf['doc']} have no text layer."))
+        gains = {m: b - a for m, (a, b) in rerank_effect(results, gold).items()}
+        if gains:
+            m = max(gains, key=gains.get)
+            a, b = rerank_effect(results, gold)[m]
+            highlights.append(f"Rerank helped <b>{LABELS[m]}</b> most: Hit@1 {a:.2f} → {b:.2f}.")
     else:
         highlights = ["Results appear here after an evaluation run."]
     highlights.append("Every step streams live with its time and token count; all model calls go through LiteLLM.")
@@ -103,8 +110,19 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
                                       y_label="Hit@1", y_max=1.0)
         tok_chart = figures.bar_chart(["tokens in"], {m: [tokens.get(m)] for m in METHODS},
                                       y_label="Median input tokens", fmt="{:.0f}")
-        results_html = (_figure(hit_chart, "Hit@1 by input type (round 1).") +
-                        _figure(tok_chart, "Median input tokens per question.") +
+        results_html = _figure(hit_chart, "Hit@1 by input type (round 1).")
+        if stages:
+            trade = tradeoff(results, gold)
+            names = [s for s in STAGES if any(s in v for v in stages.values())]
+            results_html += (
+                _figure(figures.scatter_panels({x: {m: (v[0], v[1]) for m, v in ms.items()} for x, ms in trade.items()},
+                                               x_label="Median input tokens", y_label="Hit@1"),
+                        "Trade-off: accuracy against cost, by input type (up and left is better).") +
+                _figure(figures.line_chart([s.replace("_", " ") for s in names],
+                                           {m: [v.get(s) for s in names] for m, v in stages.items()},
+                                           x_label="stage", y_label="Hit@1"),
+                        "Hit@1 by stage: retrieval, page references, rerank (mixed RAG also before the fusion fix)."))
+        results_html += (_figure(tok_chart, "Median input tokens per question.") +
                         '<p>Full tables, latency and method details: open <a href="#report">Report</a>.</p>')
         examples = "".join(_example(e) for e in worked_examples(results, gold))
     else:
@@ -115,11 +133,17 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
     findings = []
     if rrf:
         findings.append(rrf_sentence(rrf))
+    if "retrieve_plain" in stages.get("mix", {}):
+        findings.append(f"Fusion fix: mixed RAG's Hit@1 after retrieval was {stages['mix']['retrieve_plain']:.2f} "
+                        f"with plain RRF and {stages['mix']['retrieve']:.2f} when pages without a text layer keep "
+                        f"their image rank.")
     findings += [page_reference_sentence(item) for item in refs] or [
-        "Vectors carry no page numbers, so a “page N” reference in a question does not guide retrieval; page "
-        "metadata (file, page number) is stored and shown with every hit."]
-    findings.append("The evaluation is small (3–4 questions per input type, three documents), so no difference "
-                    "here is statistically significant.")
+        "Vectors carry no page numbers; pages a question names (“page 5”) join the rerank candidates by rule, and "
+        "page metadata (file, page number) is shown with every hit."]
+    if have:
+        docs = len({gold[r["id"]]["doc_id"] for r in first})
+        findings.append(f"The evaluation has {len({r['id'] for r in first})} questions from {docs} documents; small "
+                        f"differences are not statistically significant. The reranker is the generator model itself.")
 
     return f"""<div class="overview">
 <h1>multi-rag-lab</h1>

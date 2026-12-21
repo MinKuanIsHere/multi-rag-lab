@@ -85,6 +85,14 @@ def test_results_not_matching_goldset(tmp_path):
     assert "No evaluation results yet" in html and "gXX" not in html
 
 
+def test_overview_tradeoff():
+    from tests.test_findings import GOLD, _results
+    gold = {k: {**g, "id": k, "question": "q", "answer": "1", "doc_id": g["doc_id"]} for k, g in GOLD.items()}
+    html = build_overview([{"case_id": 1, **r} for r in _results()], gold, model_specs({}), {})
+    assert "<title>Hit@1 vs Median input tokens</title>" in html and "Hit@1 by stage" in html
+    assert "Rerank" in html  # highlight
+
+
 def test_example_links_to_case():
     results, gold = _data()
     html = build_overview(results, gold, model_specs({}), {})

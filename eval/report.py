@@ -18,7 +18,7 @@ OUT = Path("data/eval")
 DB = Path("data/rag.db")
 METHODS = ("text", "image", "mix")
 INPUT_TYPES = ("text", "image", "text+image")
-STEP_ORDER = ("caption", "embed_query", "retrieve", "generate")
+STEP_ORDER = ("caption", "embed_query", "retrieve", "rerank", "generate")
 UI_BASE = "http://localhost:8000"
 
 # Experimental settings, mirrored from rag_api/config.py and litellm/config.yaml.
@@ -27,6 +27,8 @@ SETTINGS = [
     ("Text chunk size / overlap", "800 / 100 characters"), ("PDF render resolution", "200 DPI, one JPEG per page"),
     ("Generation temperature", "0 (thinking disabled)"), ("RRF constant k", "60"),
     ("Mixed RAG candidates per ranking", "20 pages"), ("Rounds", "3 (accuracy from round 1, latency medians over all)"),
+    ("Rerank", "10 candidates per method, one listwise call to the generator model; page images at 768 px"),
+    ("No text layer (fusion)", "fewer than 50 characters of page text"),
     ("Page limit per PDF", "60"), ("Vector index", "FAISS IndexFlatIP, cosine on L2-normalised vectors"),
     ("Client machine", "WSL2, 16 CPU cores, 7.6 GB RAM, no GPU"),
 ]
@@ -45,11 +47,13 @@ T = {
                                "that text extraction loses."),
                 ("Objective", "To compare text RAG, image RAG and mixed RAG (reciprocal rank fusion {rrf}) on "
                               "text, image and text+image questions, for retrieval accuracy, answer quality, "
-                              "latency and token cost."),
-                ("Methods", "{n} questions on {d} English PDFs from MMLongBench-Doc {mmlb} (4 text questions, "
-                            "3 image-only and 3 text+image questions generated from evidence pages) were asked "
-                            "through the same HTTP API as the demo platform. All three methods share one "
-                            "generator, prompt and k; latency is the median of {r} rounds."),
+                              "latency and token cost, and to measure what page references and a listwise rerank "
+                              "add to each."),
+                ("Methods", "{n} questions on {d} English PDFs from MMLongBench-Doc {mmlb} (per document: text "
+                            "questions, the same chart questions with their evidence image attached, and image-only "
+                            "queries cut from other pages) were asked through the same HTTP API as the demo "
+                            "platform. All three methods share one generator, reranker, prompt and k; latency is the "
+                            "median of {r} rounds."),
                 ("Results", "{best}"),
                 ("Conclusions", "{conclusion} The differences are observations, not significant results.")],
         "conclusion": "On this small sample, {best} had the highest overall Hit@1 ({score}), and {cheap} was the "
@@ -69,7 +73,8 @@ T = {
         "rq_caption": "Research questions.",
         "rq": [("RQ1", "For text, image and text+image questions, how accurate is each method's retrieval (Hit@k, MRR) "
                        "and answer?"),
-               ("RQ2", "What does each method cost in latency and tokens?")],
+               ("RQ2", "What does each method cost in latency and tokens?"),
+               ("RQ3", "How much do page references and a listwise rerank change each method's retrieval?")],
         "h_methods": "2 Methods", "h_sys": "2.1 System", "h_data": "2.2 Dataset", "h_design": "2.3 Design and procedure",
         "h_measures": "2.4 Measures", "h_settings": "2.5 Experimental settings",
         "h_repro": "2.6 Software and reproducibility",
@@ -78,17 +83,22 @@ T = {
                "text is extracted per page. Text chunks are embedded with bge-m3 {bgem3}, page images with a "
                "multimodal embedding model, and both are stored in per-document FAISS indices {faiss}. Text RAG "
                "searches chunks and maps them to pages; image RAG searches page images (query images are embedded "
-               "directly); mixed RAG fuses both page rankings with RRF {rrf}. Every model call goes through a LiteLLM "
-               "proxy {litellm}, which records tokens and latency.",
+               "directly); mixed RAG fuses both page rankings with RRF {rrf}, imputing the text rank of a page "
+               "without a text layer from its image rank. Each method retrieves 10 candidate pages; pages the "
+               "question names (\u201cpage 5\u201d, by PDF page number or the printed number in the page header or "
+               "footer) join the candidates; the generator model then reranks them in one listwise call, seeing only "
+               "that method's evidence (page text, page images, or both), and the top 3 go to the generator. Every "
+               "model call goes through a LiteLLM proxy {litellm}, which records tokens and latency.",
         "fig_arch": "System architecture. All model calls pass through the LiteLLM proxy.",
-        "fig_methods": "How the three methods differ: what is embedded and retrieved at each step, and which model "
-                       "does it.",
+        "fig_methods": "How the three methods differ: what is embedded, retrieved and reranked at each step, and "
+                       "which model does it.",
         "fig_ingest": "Ingest pipeline. Page metadata (file, page number) is stored with every page; the vectors "
                       "carry none.",
-        "data": "Text questions come from MMLongBench-Doc {mmlb}: answerable, single-evidence-page questions on "
-                "documents of at most 20 pages, two with chart/table/figure evidence and two pure-text. Image-only "
-                "questions use the largest embedded picture on an evidence page as the query; text+image questions "
-                "pair a figure question with that picture (Table 2).",
+        "data": "Questions come from MMLongBench-Doc {mmlb}: answerable, single-evidence-page questions on "
+                "documents of at most 60 pages. Per document: four text questions (three with chart, table or figure "
+                "evidence and one pure-text where available); the three visual ones again with the largest embedded "
+                "picture of their evidence page attached (text+image, paired with their text twin); and three "
+                "image-only queries cut from other pages, whose reference answer is the page number (Table 2).",
         "data_caption": "Documents and questions.",
         "design": "Each document is ingested once into its own case; every question is a turn that runs the three "
                   "methods concurrently with the same generator, prompt template and k. The whole set was run "
@@ -97,8 +107,8 @@ T = {
         "measures": "Hit@k is 1 when any gold page is among the top-k retrieved pages; MRR is the reciprocal rank of "
                     "the first gold page (0 if missed). Answers are scored with the official MMLongBench-Doc rules "
                     "{mmlb}: a judge model extracts a short answer, then integers must match, floats match within 1%, "
-                    "strings use ANLS ≥ 0.5 {stvqa}, and lists are compared item by item. Image-only questions have "
-                    "no reference answer and are scored on retrieval only.",
+                    "strings use ANLS ≥ 0.5 {stvqa}, and lists are compared item by item. Image-only questions ask "
+                    "which page shows the image; the answer is scored as an integer against the gold PDF page.",
         "models_caption": "Models and access. The three H100 models are served with vLLM {vllm}.",
         "settings_caption": "Experimental settings.",
         "repro": "Everything runs with Docker Compose (rag-api, mcp, LiteLLM 1.113.5 and PostgreSQL). The goldset, "
@@ -123,16 +133,41 @@ T = {
         "disc_cost": "Text RAG was the cheapest per question ({t_tok} input tokens, {t_time}) while image and mixed "
                      "RAG send page images to the generator ({i_tok} and {m_tok} input tokens).",
         "h_limits": "5 Limitations",
-        "limits": "Each input type has only 3–4 questions from three documents, so no difference here is statistically "
-                  "significant. Image questions were generated automatically and spot-checked by the same person who "
-                  "built the system. Latency is end-to-end through remote APIs and depends on network and service "
-                  "load. One generator and one embedding model per modality were tested. Retrieval is not "
-                  "page-aware: a printed page number in a question does not guide it.",
+        "limits": "With {per_type} questions per input type from {d} documents, small differences are not "
+                  "statistically significant. Image questions were generated automatically and spot-checked by the "
+                  "same person who built the system. Latency is end-to-end through remote APIs and depends on network "
+                  "and service load. One generator and one embedding model per modality were tested. The reranker "
+                  "is the generator model itself, not an independent reranker, and a listwise rerank is sensitive to "
+                  "the prompt and to candidate order. Printed page numbers are read with a heuristic from header and "
+                  "footer text. Text+image questions are the text questions with an image attached, so the two input "
+                  "types are not independent.",
+        "h_stage": "3.3 Stages, trade-offs and pairs",
+        "fig_trade_tok": "Trade-off: Hit@1 against median input tokens per question, by input type.",
+        "fig_trade_time": "Trade-off: Hit@1 against median time per question (seconds), by input type.",
+        "fig_stage": "Hit@1 after each retrieval stage (round 1); plain RRF is mixed RAG before the fusion fix.",
+        "fig_curve": "Hit@k for k = 1–5 after rerank.",
+        "fig_tpc": "Input tokens per question answered with the gold page first (round 1 total ÷ Hit@1 count).",
+        "fig_steps": "Median time per step, stacked (milliseconds).",
+        "fig_doc": "Hit@1 per document and method.",
+        "fig_buckets": "Where the gold page ranked after rerank (questions).",
+        "fig_pair": "Does the image help? Hit@1 and answer score for the same questions without (text) and with "
+                    "(text+image) their evidence image.",
+        "disc_rerank": "Rerank changed Hit@1 (after page references → after rerank): {items}. It cost a median "
+                       "{costs} per question; {fallbacks} of {total} rerank replies could not be parsed and kept the "
+                       "retrieval order.",
+        "disc_pageref": "{q} question named a page. Page references changed Hit@1 (after retrieval → after page "
+                        "references, all questions): {items}.",
+        "disc_pageref_n": "{q} questions named a page. Page references changed Hit@1 (after retrieval → after page "
+                          "references, all questions): {items}.",
+        "disc_fusion": "Fusion: mixed RAG's Hit@1 after retrieval was {plain} with plain RRF and {fused} when pages "
+                       "without a text layer keep their image rank.",
+        "disc_pairs": "Attaching the evidence image to the same question changed Hit@1 {hits} and answer score "
+                      "{scores} (text → text+image).",
         "disc_examples": "Worked examples, one question per input type (the appendix lists all): {items}.",
         "disc_pages": "Question {id} refers to “Page {n}” but the evidence is {pages}: printed page numbers differ "
-                      "from PDF page order, and vectors carry no page numbers, so the reference does not guide "
-                      "retrieval. Page metadata (file, page number) is stored and shown with every hit. Gold page: "
-                      "{ranks}.",
+                      "from PDF page order (for example on a two-page spread). Vectors carry no page numbers, so only "
+                      "the page-reference rule can use it: it adds both the PDF page and pages printed with that "
+                      "number to the candidates. Gold page after rerank: {ranks}.",
         "pdf_page": "PDF page {p}", "rank": "rank {r}", "no_rank": "not in top 5", "sep": ", ",
         "h_concl": "6 Conclusion",
         "concl": "In this small personal experiment ({date}): {conclusion}{rrf}",
@@ -152,8 +187,8 @@ T = {
                    "不是正式服務，也未經同儕審查。",
         "abstract": "摘要（Abstract）",
         "abs": [("背景", "對上傳文件做檢索增強生成（RAG）時，通常檢索的是抽出的文字。以截圖檢索 {pixelrag} 可以保留文字抽取會遺失的圖表、表格與版面。"),
-                ("目的", "比較文字 RAG、圖片 RAG 與混合 RAG（reciprocal rank fusion {rrf}）在文字題、圖片題與文字＋圖片題上的檢索準確度、答案品質、延遲與 token 成本。"),
-                ("方法", "使用 MMLongBench-Doc {mmlb} 的 {d} 份英文 PDF、共 {n} 題（4 題文字題，另由證據頁產生 3 題純圖片題與 3 題文字＋圖片題），透過與展示平台相同的 HTTP API 提問。三種方法共用同一個生成模型、prompt 與 k；延遲取 {r} 輪中位數。"),
+                ("目的", "比較文字 RAG、圖片 RAG 與混合 RAG（reciprocal rank fusion {rrf}）在文字題、圖片題與文字＋圖片題上的檢索準確度、答案品質、延遲與 token 成本，並量測頁碼感知與 listwise rerank 對各方法的影響。"),
+                ("方法", "使用 MMLongBench-Doc {mmlb} 的 {d} 份英文 PDF、共 {n} 題（每份文件：文字題、附上證據頁圖片的同一批圖表題，以及從其他頁面截取的純圖片題），透過與展示平台相同的 HTTP API 提問。三種方法共用同一個生成模型、reranker、prompt 與 k；延遲取 {r} 輪中位數。"),
                 ("結果", "{best}"),
                 ("結論", "{conclusion}這些差異僅為觀察，不具統計顯著性。")],
         "conclusion": "在這個小樣本上，整體 Hit@1 最高的是 {best}（{score}），每題成本最低的是 {cheap}（輸入 {tokens} token）。",
@@ -165,17 +200,18 @@ T = {
         "intro": "使用者上傳 PDF 並提問時，RAG 系統必須先找到正確的頁面才能回答。文字 RAG 對抽出的文字做 embedding，成本低，但看不到圖表，也看不到沒有文字層的頁面。圖片 RAG 以多模態模型對頁面截圖做 embedding {pixelrag}；混合 RAG 融合兩者的排名 {rrf}。本個人實驗想回答：哪種方法適合哪類問題、代價為何（Table 1）。",
         "rq_caption": "研究問題。",
         "rq": [("RQ1", "對文字題、圖片題與文字＋圖片題，各方法的檢索（Hit@k、MRR）與答案準確度為何？"),
-               ("RQ2", "各方法在延遲與 token 上的成本為何？")],
+               ("RQ2", "各方法在延遲與 token 上的成本為何？"),
+               ("RQ3", "頁碼感知與 listwise rerank 分別讓各方法的檢索改變多少？")],
         "h_methods": "2 Methods（方法）", "h_sys": "2.1 系統", "h_data": "2.2 資料集", "h_design": "2.3 設計與流程",
         "h_measures": "2.4 指標", "h_settings": "2.5 實驗設定", "h_repro": "2.6 軟體與可重現性",
-        "sys": "系統如 Figure 1，三種方法在各步驟的差異如 Figure 2，ingest 流程如 Figure 3。PDF 以 PixelRAG {pixelrag} 渲染成每頁一張圖，並逐頁抽出文字。文字 chunk 以 bge-m3 {bgem3} 做 embedding，頁面圖片以多模態 embedding 模型處理，兩者分別存入每份文件自己的 FAISS 索引 {faiss}。文字 RAG 檢索 chunk 再對應到頁面；圖片 RAG 檢索頁面圖片（查詢圖片直接做 embedding）；混合 RAG 以 RRF {rrf} 融合兩份頁面排名。所有模型呼叫都經過 LiteLLM proxy {litellm}，記錄 token 與延遲。",
+        "sys": "系統如 Figure 1，三種方法在各步驟的差異如 Figure 2，ingest 流程如 Figure 3。PDF 以 PixelRAG {pixelrag} 渲染成每頁一張圖，並逐頁抽出文字。文字 chunk 以 bge-m3 {bgem3} 做 embedding，頁面圖片以多模態 embedding 模型處理，兩者分別存入每份文件自己的 FAISS 索引 {faiss}。文字 RAG 檢索 chunk 再對應到頁面；圖片 RAG 檢索頁面圖片（查詢圖片直接做 embedding）；混合 RAG 以 RRF {rrf} 融合兩份頁面排名，沒有文字層的頁面以其圖片排名補上文字排名。每種方法先檢索 10 個候選頁；問題中提到的頁面（「page 5」，依 PDF 頁碼或頁首頁尾的印刷頁碼）加入候選；再由生成模型以一次 listwise 呼叫 rerank，且只看該方法自己的證據（頁面文字、頁面圖片或兩者），前 3 頁交給生成模型。所有模型呼叫都經過 LiteLLM proxy {litellm}，記錄 token 與延遲。",
         "fig_arch": "系統架構。所有模型呼叫都經過 LiteLLM proxy。",
         "fig_methods": "三種方法的差異：每一步 embedding 與檢索的內容，以及使用的模型。",
         "fig_ingest": "Ingest 流程。每一頁都存有頁面 metadata（檔案、頁碼），但向量本身不含頁碼。",
-        "data": "文字題取自 MMLongBench-Doc {mmlb}：可回答、證據只在單一頁、文件不超過 20 頁的題目，其中兩題證據為圖表、兩題為純文字。純圖片題以證據頁上最大的內嵌圖片作為查詢；文字＋圖片題將圖表題與該圖片配對（Table 2）。",
+        "data": "題目取自 MMLongBench-Doc {mmlb}：可回答、證據只在單一頁、文件不超過 60 頁的題目。每份文件：4 題文字題（3 題證據為圖表、1 題純文字，若有）；同樣 3 題圖表題再附上證據頁最大的內嵌圖片（文字＋圖片題，與對應的文字題成對）；以及從其他頁面截取的 3 題純圖片題，標準答案為頁碼（Table 2）。",
         "data_caption": "文件與題目。",
         "design": "每份文件只 ingest 一次，成為獨立的 case；每一題是一個 turn，三種方法以相同的生成模型、prompt 模板與 k 同時執行。整套題目共跑 {r} 輪；準確度取第 1 輪（temperature 0），延遲與 token 取所有輪次的中位數。",
-        "measures": "Hit@k：前 k 個檢索頁中含任一正確頁即為 1；MRR：第一個正確頁排名的倒數（未命中為 0）。答案依 MMLongBench-Doc 官方規則評分 {mmlb}：先由評分模型抽出短答案，整數需相等、浮點數容許 1%、字串用 ANLS ≥ 0.5 {stvqa}、列表逐項比對。純圖片題沒有標準答案，只計檢索指標。",
+        "measures": "Hit@k：前 k 個檢索頁中含任一正確頁即為 1；MRR：第一個正確頁排名的倒數（未命中為 0）。答案依 MMLongBench-Doc 官方規則評分 {mmlb}：先由評分模型抽出短答案，整數需相等、浮點數容許 1%、字串用 ANLS ≥ 0.5 {stvqa}、列表逐項比對。純圖片題問的是「這張圖在哪一頁」，答案以整數規則與正確的 PDF 頁碼比對。",
         "models_caption": "模型與存取方式。三個 H100 模型以 vLLM {vllm} 提供服務。",
         "settings_caption": "實驗設定。",
         "repro": "全部以 Docker Compose 執行（rag-api、mcp、LiteLLM 1.113.5 與 PostgreSQL）。黃金集、評測與本報告分別由 <code>python -m eval.goldset</code>、<code>python -m eval.run_eval --rounds 3</code> 與 <code>python -m eval.report</code> 產生。資料集 PDF 以腳本下載，不重新散布。",
@@ -191,9 +227,24 @@ T = {
         "disc_rrf": "混合 RAG 沒有結合兩份排名的優點。在 {doc} 中，{total} 頁裡有 {n} 頁沒有文字層。這些頁面不會出現在文字排名中，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數 1/(k+r)，而兩份排名都有的頁面得到兩項，排名就超過它。在文字＋圖片題上，混合 RAG 的 Hit@1 為 {mix}，圖片 RAG 為 {image}。下一步可嘗試以分數融合，或讓某份排名缺少的頁面以中性排名參與計算。",
         "disc_cost": "文字 RAG 每題成本最低（輸入 {t_tok} token、{t_time}），圖片與混合 RAG 會把頁面圖片送進生成模型（輸入 {i_tok} 與 {m_tok} token）。",
         "h_limits": "5 Limitations（限制）",
-        "limits": "每種輸入類型只有 3～4 題、來自三份文件，因此這裡的差異都不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。檢索不會參考頁碼：題目中的印刷頁碼不會引導檢索。",
+        "limits": "每種輸入類型 {per_type} 題、來自 {d} 份文件，小的差異不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。Reranker 就是生成模型本身，不是獨立的 reranker，而且 listwise rerank 對 prompt 與候選順序敏感。印刷頁碼是以啟發式規則從頁首頁尾文字讀出。文字＋圖片題就是附上圖片的文字題，因此兩種輸入類型並非獨立。",
+        "h_stage": "3.3 各階段、取捨與成對比較",
+        "fig_trade_tok": "取捨：Hit@1 對每題輸入 token 中位數，依輸入類型分面。",
+        "fig_trade_time": "取捨：Hit@1 對每題時間中位數（秒），依輸入類型分面。",
+        "fig_stage": "各檢索階段後的 Hit@1（第 1 輪）；plain RRF 為混合 RAG 改良融合前的結果。",
+        "fig_curve": "rerank 後 k = 1–5 的 Hit@k。",
+        "fig_tpc": "每答對一題（正確頁排第 1）所花的輸入 token（第 1 輪總和 ÷ Hit@1 題數）。",
+        "fig_steps": "各步驟時間中位數，堆疊（毫秒）。",
+        "fig_doc": "各文件 × 方法的 Hit@1。",
+        "fig_buckets": "rerank 後正確頁的排名分布（題數）。",
+        "fig_pair": "圖片有幫助嗎？同一批題目不附圖（文字）與附上證據圖（文字＋圖片）的 Hit@1 與答案分數。",
+        "disc_rerank": "Rerank 讓 Hit@1 改變（頁碼感知後 → rerank 後）：{items}。每題成本中位數為 {costs}；{total} 次 rerank 中有 {fallbacks} 次回覆無法解析，沿用檢索順序。",
+        "disc_pageref": "{q} 題提到頁碼。頁碼感知讓 Hit@1 改變（檢索後 → 頁碼感知後，全部題目）：{items}。",
+        "disc_pageref_n": "{q} 題提到頁碼。頁碼感知讓 Hit@1 改變（檢索後 → 頁碼感知後，全部題目）：{items}。",
+        "disc_fusion": "融合方式：混合 RAG 檢索後的 Hit@1，plain RRF 為 {plain}，讓沒有文字層的頁面保留圖片排名後為 {fused}。",
+        "disc_pairs": "同一個問題附上證據圖後，Hit@1 改變 {hits}，答案分數改變 {scores}（文字 → 文字＋圖片）。",
         "disc_examples": "實例（每種輸入類型一題，完整列表見附錄）：{items}。",
-        "disc_pages": "第 {id} 題提到「Page {n}」，但證據在 {pages}：印刷頁碼與 PDF 頁序不同，而向量不含頁碼，所以這個頁碼不會引導檢索。每個檢索結果都存有並顯示頁面 metadata（檔案、頁碼）。正確頁排名：{ranks}。",
+        "disc_pages": "第 {id} 題提到「Page {n}」，但證據在 {pages}：印刷頁碼與 PDF 頁序不同（例如跨頁排版）。向量不含頁碼，只有頁碼感知規則能用上它：它會把該 PDF 頁與印有該頁碼的頁面都加入候選。rerank 後正確頁排名：{ranks}。",
         "pdf_page": "PDF 第 {p} 頁", "rank": "第 {r} 名", "no_rank": "不在前 5 名", "sep": "、",
         "h_concl": "6 Conclusion（結論）",
         "concl": "在這個小型個人實驗中（{date}）：{conclusion}{rrf}",
@@ -265,11 +316,79 @@ def _accuracy(first: list[dict], gold: dict) -> dict:
     return acc
 
 
+def _arrows(pairs: dict[str, tuple[float, float]], sep: str) -> str:
+    return sep.join(f"{METHOD_NAMES[m]} {a:.2f} → {b:.2f}" for m, (a, b) in pairs.items())
+
+
+def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[str, str]:
+    """Section 3.3 figures and the Discussion paragraphs computed from stage rankings; empty before v4 data."""
+    stages = findings.stage_hit1(results, gold)
+    if not stages:
+        return "", ""
+    first = [r for r in results if r["round"] == 1 and r.get("stage_rankings")]
+    trade = findings.tradeoff(results, gold)
+    fig = lambda key, svg: d.figure(t[key], svg)  # noqa: E731
+    stage_names = [s for s in findings.STAGES if any(s in v for v in stages.values())]
+    steps = findings.step_medians(results)
+    step_names = [s for s in findings.STEPS if any(s in v for v in steps.values())]
+    methods = [m for m in METHODS if m in steps]
+    per_doc = findings.per_doc_hit1(results, gold)
+    buckets = findings.rank_buckets(results, gold)
+    pairs = findings.paired(results, gold)
+    tpc = findings.tokens_per_correct(results, gold)
+    figs = [
+        fig("fig_trade_tok", figures.scatter_panels({x: {m: (v[0], v[1]) for m, v in ms.items()} for x, ms in trade.items()},
+                                                    x_label="Median input tokens", y_label="Hit@1")),
+        fig("fig_trade_time", figures.scatter_panels(
+            {x: {m: (v[0], v[2] / 1000) for m, v in ms.items()} for x, ms in trade.items()},
+            x_label="Median seconds per question", y_label="Hit@1")),
+        fig("fig_stage", figures.line_chart([s.replace("_", " ") for s in stage_names],
+                                            {m: [v.get(s) for s in stage_names] for m, v in stages.items()},
+                                            x_label="stage", y_label="Hit@1")),
+        fig("fig_curve", figures.line_chart([1, 2, 3, 4, 5], findings.hit_curve(results, gold), x_label="k",
+                                            y_label="Hit@k")),
+        fig("fig_tpc", figures.bar_chart(["tokens per correct"], {m: [v] for m, v in tpc.items()},
+                                         y_label="input tokens", fmt="{:.0f}", width=420)),
+        fig("fig_steps", figures.stacked_bars([METHOD_NAMES[m] for m in methods],
+                                              {s: [steps[m].get(s, 0) for m in methods] for s in step_names},
+                                              figures.STEP_COLORS, y_label="Median ms")),
+        fig("fig_doc", figures.heatmap(list(per_doc), [METHOD_NAMES[m] for m in METHODS],
+                                       [[per_doc[doc].get(m) for m in METHODS] for doc in per_doc])),
+        fig("fig_buckets", figures.stacked_bars(
+            [METHOD_NAMES[m] for m in buckets],
+            {name: [buckets[m][i] for m in buckets] for i, name in enumerate(figures.BUCKET_COLORS)},
+            figures.BUCKET_COLORS, y_label="Questions")),
+    ]
+    if pairs:
+        groups = ["Hit@1 text", "Hit@1 text+image", "score text", "score text+image"]
+        figs.append(fig("fig_pair", figures.bar_chart(groups, {m: [*p["hit1"], *p["score"]] for m, p in pairs.items()},
+                                                      y_label="Hit@1 / score", y_max=1.0)))
+
+    paragraphs = []
+    page_ref, questions = findings.page_ref_effect(results, gold)
+    if page_ref:
+        key = "disc_pageref" if questions == 1 else "disc_pageref_n"
+        paragraphs.append(t[key].format(q=questions, items=_arrows(page_ref, t["sep"])))
+    rerank = findings.rerank_effect(results, gold)
+    if rerank:
+        costs = t["sep"].join(f"{METHOD_NAMES[m]} {_s(v['rerank'])}" for m, v in steps.items() if "rerank" in v)
+        paragraphs.append(t["disc_rerank"].format(items=_arrows(rerank, t["sep"]), costs=costs, total=len(first),
+                                                  fallbacks=sum(bool(r.get("rerank_fallback")) for r in first)))
+    if "retrieve_plain" in stages.get("mix", {}):
+        paragraphs.append(t["disc_fusion"].format(plain=f"{stages['mix']['retrieve_plain']:.2f}",
+                                                  fused=f"{stages['mix']['retrieve']:.2f}"))
+    if pairs:
+        paragraphs.append(t["disc_pairs"].format(hits=_arrows({m: p["hit1"] for m, p in pairs.items()}, t["sep"]),
+                                                 scores=_arrows({m: p["score"] for m, p in pairs.items()}, t["sep"])))
+    return (f"<h3>{t['h_stage']}</h3>" + "".join(figs), "".join(f"<p>{p}</p>" for p in paragraphs))
+
+
 def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str, int],
                  textless: dict[str, tuple[int, int]] | None = None, lang: str = "en", run_date: str = "",
                  models: list[ModelSpec] | None = None) -> str:
     t, d = T[lang], _Doc()
     models = models if models is not None else model_specs()
+    results = [r for r in results if r["id"] in gold]  # stale rows from an older goldset
     textless = textless or {}
     first = [r for r in results if r["round"] == 1]
     rounds = len({r["round"] for r in results})
@@ -330,6 +449,8 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
     fig_tout = d.figure(t["fig_tout"], figures.bar_chart(["tokens out"], {m: [med(m, "tokens_out")] for m in METHODS},
                                                           y_label="tokens", fmt="{:.0f}", width=420))
 
+    stage_section, stage_paragraphs = _v4_section(d, t, results, gold)
+
     app_rows = []
     for gid, g in gold.items():
         cells = []
@@ -354,7 +475,10 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
     conclusion = t["conclusion"].format(
         best=t["and"].join(METHOD_NAMES[m] for m in METHODS if overall.get(m) == top), score=f"{top:.2f}",
         cheap=METHOD_NAMES[cheap], tokens=f"{med(cheap, 'tokens_in'):.0f}")
-    rrf = findings.rrf_finding(results, gold, textless)
+    # with stage rankings (v4) the fusion fix is measured directly; the old text-less RRF explanation is for v3 data
+    rrf = None if findings.stage_hit1(results, gold) else findings.rrf_finding(results, gold, textless)
+    counts = sorted({sum(g["input_type"] == x for g in gold.values()) for x in types})
+    per_type = "–".join(map(str, dict.fromkeys([counts[0], counts[-1]]))) if counts else "0"
     rrf_text = d.fill(t["disc_rrf"], doc=html.escape(rrf["doc"]), n=rrf["n"], total=rrf["total"], mix=_f(rrf["mix"]),
                       image=_f(rrf["image"])) if rrf else ""
     rrf_clause = t["rrf_clause"] if rrf_text else ""
@@ -405,8 +529,9 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h2>{t['h_results']}</h2>
 <h3>{t['h_acc']}</h3>{acc_table}{fig_hit}{fig_mrr}{fig_score}
 <h3>{t['h_eff']}</h3>{eff_table}{fig_lat}{fig_tin}{fig_tout}{ingest_table}
-<h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p><p>{cost_text}</p><p>{examples_text}</p>{pages_text}
-<h2>{t['h_limits']}</h2><p>{t['limits']}</p>
+{stage_section}
+<h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p>{stage_paragraphs}<p>{cost_text}</p><p>{examples_text}</p>{pages_text}
+<h2>{t['h_limits']}</h2><p>{t['limits'].format(per_type=per_type, d=len(docs))}</p>
 <h2>{t['h_concl']}</h2><p>{t['concl'].format(date=html.escape(run_date), conclusion=conclusion, rrf=rrf_clause)}</p>
 <h2>{t['h_cite']}</h2><pre>{html.escape(BIBTEX)}</pre>
 <h2>{t['h_refs']}</h2><ol class="refs">{refs}</ol>

@@ -76,6 +76,45 @@ def test_report_mentions_page_reference_limit():
     assert "Page 5" in text and "PDF page 4" in text
 
 
+V4_CAPTIONS = ["Trade-off: Hit@1 against median input tokens", "Trade-off: Hit@1 against median time",
+               "Hit@1 after each retrieval stage", "Hit@k for k", "Input tokens per question answered",
+               "Median time per step, stacked", "Hit@1 per document", "Where the gold page ranked",
+               "Does the image help"]
+
+
+def _v4_report(lang="en"):
+    from tests.test_findings import GOLD, _results
+    gold = {k: {**g, "id": k, "question": None if g["input_type"] == "image" else f"question {k}", "answer": "1",
+                "answer_format": "Int"} for k, g in GOLD.items()}
+    results = [{"answer": "a", "pred": "1", "tokens_out": 5, "llm_calls": 3, "case_id": 1, "turn_id": 1, "error": None,
+                "rerank_fallback": False, **r} for r in _results()]
+    return build_report(results, gold, ingest_ms={"a.pdf": 1000, "b.pdf": 2000}, textless={"a.pdf": (2, 10)},
+                        lang=lang, run_date="2026-12-22", models=model_specs({}))
+
+
+def test_stage_and_tradeoff_figures():
+    text = _text(_v4_report())
+    positions = [text.find(c) for c in V4_CAPTIONS]
+    assert all(p >= 0 for p in positions), dict(zip(V4_CAPTIONS, positions))
+    assert positions == sorted(positions)
+
+
+def test_v3_results_still_build():
+    text = _text(_report())
+    assert "Hit@1 after each retrieval stage" not in text and "Trade-off" not in text
+
+
+def test_rerank_paragraph_uses_data():
+    text = _text(_v4_report())
+    assert "Text RAG 0.50 → 0.67" in text  # Hit@1 after page references → after rerank
+    assert "1 question named a page" in text
+
+
+def test_v4_report_zh():
+    zh = _v4_report("zh-TW")
+    assert "rerank" in zh and not re.search(r"Trade-off: Hit@1 against", _text(zh))
+
+
 def test_report_has_three_diagrams():
     titles = re.findall(r"<svg[^>]*><title>([^<]+)</title>", _report())
     assert titles[:3] == ["System architecture", "How the three methods differ", "Ingest pipeline"]
