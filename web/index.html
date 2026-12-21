@@ -6,6 +6,11 @@
 <title>multi-rag-lab</title>
 <!-- vendor: marked 18.4.2 (MIT), DOMPurify 3.5.2 (MPL-2.0 OR Apache-2.0) -->
 <link rel="stylesheet" href="/static/style.css">
+<script>/* theme before first paint: a saved choice, else the system setting */
+let savedTheme = null;
+try { savedTheme = localStorage.getItem("theme"); } catch (e) { /* storage blocked: follow the system */ }
+document.documentElement.dataset.theme = savedTheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+</script>
 </head>
 <body>
 <div id="banner" hidden>Read-only showcase — live chat runs locally (see Quick start). Evaluation data: MMLongBench-Doc, CC BY-NC 4.0.</div>
@@ -13,6 +18,8 @@
   <aside id="left">
     <div class="side-head">
       <span class="brand">multi-rag-lab</span>
+      <span class="spacer"></span>
+      <button id="theme-toggle" class="icon" title="Switch theme">◐</button>
       <button id="collapse-left" class="icon" title="Collapse sidebar">«</button>
     </div>
     <nav>

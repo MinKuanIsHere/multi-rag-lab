@@ -373,7 +373,22 @@ function route() {
   else openProject();
 }
 
+function showTheme() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  $("#theme-toggle").textContent = dark ? "☀" : "◐";
+  $("#theme-toggle").title = dark ? "Switch to light theme" : "Switch to dark theme";
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch (e) { /* storage blocked: the choice lasts this page view */ }
+  showTheme();
+}
+
 function init() {
+  showTheme();
+  $("#theme-toggle").onclick = toggleTheme;
   $("#collapse-left").onclick = () => setPanel("left", false);
   $("#open-left").onclick = () => setPanel("left", true);
   $("#collapse-right").onclick = () => setPanel("right", false);

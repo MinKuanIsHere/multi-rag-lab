@@ -5,6 +5,33 @@ WEB = Path(__file__).resolve().parent.parent / "web"
 VENDOR = ("marked.umd.js", "purify.min.js")
 
 
+THEME_COLOURS = {"light": ("#257de0", "#f47230", "#00b894"), "dark": ("#338ced", "#e76624", "#00a888")}
+
+
+def test_both_themes_defined():
+    css = (WEB / "style.css").read_text()
+    for theme, (text_c, image_c, mix_c) in THEME_COLOURS.items():
+        block = re.search(r"\[data-theme=" + theme + r"\][^{]*\{([^}]*)\}", css)
+        assert block, theme
+        body = block.group(1)
+        for var in ("--bg:", "--ink:"):
+            assert var in body, (theme, var)
+        for var, value in (("--text-c", text_c), ("--image-c", image_c), ("--mix-c", mix_c)):
+            assert f"{var}: {value}" in body, (theme, var)
+
+
+def test_theme_persisted():
+    index = (WEB / "index.html").read_text()
+    head = index.split("</head>")[0]
+    assert "localStorage" in head and "prefers-color-scheme" in head
+    assert head.index("localStorage") < head.index("prefers-color-scheme")  # a saved choice beats the system
+    assert 'localStorage.setItem("theme"' in (WEB / "app.js").read_text()
+
+
+def test_theme_toggle_present():
+    assert 'id="theme-toggle"' in (WEB / "index.html").read_text()
+
+
 def test_no_mermaid():
     for name in ("index.html", "app.js"):
         assert "mermaid" not in (WEB / name).read_text(), name
