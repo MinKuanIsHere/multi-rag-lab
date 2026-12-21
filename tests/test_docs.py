@@ -14,6 +14,15 @@ def test_readmes_show_the_three_diagrams():
         assert (ROOT / "docs" / "figures" / f"{fig}.svg").stat().st_size > 1000
 
 
+def test_readmes_v4():
+    en, zh = ((ROOT / name).read_text() for name in READMES)
+    for text in (en, zh):
+        for word in ("rerank", "RERANK_N", "case_01_", "v0.4"):
+            assert word in text, word
+    assert "100 questions" in en and " 10 questions" not in en
+    assert "100 題" in zh and "10 題 ×" not in zh and "約 10 題" not in zh
+
+
 def test_readmes_explain_model_config_and_page_limit():
     for name in READMES:
         text = (ROOT / name).read_text()

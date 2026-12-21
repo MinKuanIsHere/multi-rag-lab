@@ -4,7 +4,7 @@
 
 一個自建的網頁 agent 平台：上傳 PDF / HTML / URL，輸入文字、圖片或兩者的問題，**同時用文字 RAG、圖片 RAG、混合 RAG 三種方法回答**，即時串流每一步的工具與耗時，並用公開資料集的小型評測量化三者的差異。
 
-> 版本：v0.3：模型改由 env 設定、三張共用圖、含實例的 overview 頁、淺色與深色主題。見[快速開始](#快速開始)；設計與實作計畫在 [docs/superpowers/](docs/superpowers/)。
+> 版本：v0.4：每種方法都會 rerank 候選頁（listwise，三種方法用同一個模型）；問題提到頁碼（「page 5」「第一頁」）時，該頁會加入候選；混合 RAG 不再把沒有文字層的頁面排到後面；評測擴充為 10 份 PDF、100 題。v0.3 加入了以 env 設定模型、三張共用圖、overview 頁與淺色／深色主題。見[快速開始](#快速開始)；設計與實作計畫在 [docs/superpowers/](docs/superpowers/)。
 > 技術決策見 §8。
 
 ## 目錄
@@ -138,10 +138,14 @@ services:
 |---|---|---|---|
 | 查詢含圖片時 | `caption`：VLM 把查詢圖轉成文字描述，接在問題後 | 直接用圖（多模態 embedding 支援文字＋圖） | 兩路各自照左右處理 |
 | `embed_query` | bge-m3 | 圖片 embedding 模型 | 兩者 |
-| `retrieve` | top-k chunk → 映射為頁（去重保序） | top-k 頁 | 兩路頁排名用 **RRF** 融合，取 top-k |
-| `generate` | VLM，context = chunk 文字 | VLM，context = 頁面截圖 | VLM，context = 頁面截圖 + 該頁文字 |
+| `retrieve` | chunk → 映射為頁，取 10 個候選 | 前 10 頁 | 兩路頁排名（各取前 20）用 **RRF** 融合；沒有文字層（少於 50 字元）的頁面，缺少的文字排名以其圖片排名補上 |
+| 頁碼感知 | 問題提到的頁面（「page 5」「p. 5」「slide 5」「第五頁」）排到候選最前面：本對話每份 PDF 的第 N 頁，以及頁首／頁尾印著 N 的頁面（跨頁排版會印兩個頁碼） | 同左 | 同左 |
+| `rerank` | 生成模型以一次呼叫排序 10 個候選，看的是**文字** | ……看的是**圖片** | ……看的是**圖片＋文字** |
+| `generate` | VLM，context = 前 3 頁文字 | VLM，context = 前 3 頁截圖 | VLM，context = 前 3 頁截圖 + 該頁文字 |
 
-**公平性控制（三欄一致）**：同一個生成模型、同一個 prompt 模板、同一個 k（提案 k=3）、temperature=0、同一份 ingest 產物。
+**公平性控制（三欄一致）**：同一個生成模型、同一個 reranker（就是生成模型）、同一套 prompt 模板、同樣的候選數（`RERANK_N = 10`）、同一個 k（3 頁給生成模型，5 頁算指標）、temperature=0、同一份 ingest 產物。每種方法的 reranker 只看自己的模態；候選以 `[candidate i]` 標示，從不用頁碼。
+
+**為什麼頁碼感知是規則而不是檢索**：向量不含頁碼，「解析第一頁」轉成向量後不會特別接近任何一頁。這條規則只負責加入候選，排序仍由 rerank 決定。
 
 **追問**：每個 turn 獨立檢索與生成，不把前一輪答案放進 context。因此同一 case 內各 turn 互不影響，評測可把同一份文件的多題放進同一個 case。
 
@@ -152,7 +156,10 @@ services:
 ```json
 {"type":"step_start","method":"image","step":"retrieve"}
 {"type":"step_end","method":"image","step":"retrieve","ms":35,"tokens":{"in":0,"out":0}}
-{"type":"retrieval","method":"image","pages":[{"page":2,"score":0.81,"thumb":"/cases/7/pages/2.png"}]}
+{"type":"retrieval","method":"image","stage":"retrieve","pages":[{"page_id":12,"page_no":2,"score":0.81,"thumb":"/cases/7/pages/12.jpg"}]}
+{"type":"retrieval","method":"image","stage":"page_ref","refs":[3],"pages":[...]}
+{"type":"retrieval","method":"image","stage":"rerank","pages":[...]}
+{"type":"rerank_fallback","method":"image"}
 {"type":"token","method":"image","delta":"第2頁"}
 {"type":"done","method":"image","total_ms":4120,"tokens":{"in":1913,"out":210},"llm_calls":3}
 {"type":"error","method":"text","step":"generate","message":"..."}
@@ -183,15 +190,15 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ```
 ┌─ 左（可收合）────────┬──────────────── 中間 ─────────────────┬─ 右（可收合）────────┐
-│ multi-rag-lab     «  │ eval-0e94…                   [Files «] │ Files             »  │
+│ multi-rag-lab   ◐ «  │ case_02_0e94…                [Files «] │ Files             »  │
 │ ◆ multi-rag-lab      │ 09:15  According to the chart on p.14… │ 0e94….pdf         ×  │
 │ ◆ Report             │ Ground truth: p.14 · answer "21%"      │ 1.3 MB · 15 pages    │
 │ [+ New chat]         │ ┌ Text RAG ─┬ Image RAG ┬ Mixed RAG ┐  │ ready · 10.8s        │
 │ History              │ │ steps     │ steps     │ steps     │  │                      │
 │   pixelrag-paper.pdf │ │ × 未進前5 │ ✓ 第1名   │ × 未進前5 │  │ paper.pdf            │
-│   eval-2310… [eval]  │ │ 縮圖      │ 縮圖      │ 縮圖      │  │ … indexing 48/289    │
-│   eval-0e94… [eval]  │ │ markdown  │ markdown  │ markdown  │  │                      │
-│   eval-GPL…  [eval]  │ └───────────┴───────────┴───────────┘  │ [拖曳 PDF/HTML 到此] │
+│   case_01_… [eval]   │ │ 縮圖      │ 縮圖      │ 縮圖      │  │ … indexing 48/289    │
+│   case_02_… [eval]   │ │ markdown  │ markdown  │ markdown  │  │                      │
+│   …                  │ └───────────┴───────────┴───────────┘  │ [拖曳 PDF/HTML 到此] │
 │                      │ (🖼) 輸入問題…                   Send  │ [Browse] [+ URL]     │
 └──────────────────────┴────────────────────────────────────────┴──────────────────────┘
 ```
@@ -204,8 +211,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 |---|---|
 | 左側欄 | 可收合。「multi-rag-lab」（**overview 頁**：目的、重點、三張圖、模型、結果圖表、實例、發現與限制、使用方式）、「Report」（學術格式報告，英文／繁中切換）、「+ New chat」，以及 **History**：所有對話新到舊，評測 case 帶 `eval` 標記。◐／☀ 按鈕切換淺色與深色。 |
 | 主題 | 預設跟隨系統設定，按下切換鈕後記住選擇（`localStorage`）。圖表、架構圖與報告在兩種主題下都放在白色卡片上。 |
-| 對話畫面 | 每個問題顯示時間戳、問題與查詢圖片；三欄固定順序 text / image / mix，各有步驟（工具名 + 耗時，執行中顯示 `…`）、命中頁縮圖（點開放大）、以 markdown 呈現的答案（經 DOMPurify 過濾）、token 與總耗時。追問接在下方。 |
-| 評測 case | 另顯示 **Ground truth**（正確頁、標準答案），每欄「✓ gold at rank N」或「× gold not in top 5」、正確頁縮圖加綠框、答案分數與評分模型抽出的答案。只顯示第 1 輪。 |
+| 對話畫面 | 每個問題顯示時間戳、問題、查詢圖片與輸入類型標籤（`text`、`image`、`text-image`）；三欄固定順序 text / image / mix，各有步驟（工具名 + 耗時，執行中顯示 `…`，含 `rerank`）、rerank 後的命中頁縮圖（點開放大；由頁碼感知加入的頁面標示 `page ref`）、以 markdown 呈現的答案（經 DOMPurify 過濾）、token 與總耗時。追問接在下方。 |
+| 評測 case | 另顯示 **Ground truth**（正確頁、標準答案），每欄「✓ gold at rank N」或「× gold not in top 5」（rerank 改變了正確頁位置時，另顯示「(retrieval: M)」）、正確頁縮圖加綠框、答案分數與評分模型抽出的答案。只顯示第 1 輪。 |
 | 輸入框 | 只接受文字及／或圖片（只放圖片 = 以圖搜圖）。 |
 | 右側欄 | 可收合，只在對話畫面出現：本對話的檔案，顯示大小、頁數、處理時間，解析中顯示即時進度（rendering → text i/N → indexing i/N）；可按鈕或拖曳上傳 PDF/HTML、加入 URL；失敗的檔案會留著並顯示錯誤，直到手動刪除。 |
 | 新對話標題 | 第一個問題；若先上傳檔案，則為檔名。 |
@@ -214,7 +221,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ### 5.3 唯讀展示版（GitHub Pages）
 
-- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 4 MB）：同一套介面的靜態模式，內含 overview 頁、中英兩份報告與 3 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI。
+- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 4 MB）：同一套介面的靜態模式，內含 overview 頁、中英兩份報告與 10 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI。
 - 對話、上傳、URL、New chat 皆停用，上方橫幅寫明「Read-only showcase — live chat runs locally」。點開 case 會依原時間重播（可按「Show all」直接顯示全部）。
 - 不包含自己開的對話。評測縮圖來自 MMLongBench（CC BY-NC 4.0），橫幅註明出處。
 
@@ -226,8 +233,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 | 類型 | 內容 |
 |---|---|
-| 自變數 | method（text / image / mix）× 輸入類型（text / image / text+image） |
-| 控制變數 | 生成模型、prompt 模板、k=3、temperature=0、頁面渲染 DPI、同一份 ingest 產物 |
+| 自變數 | method（text / image / mix）× 輸入類型（text / image / text+image）；檢索階段（檢索 → 頁碼感知 → rerank），在同一次執行中記錄 |
+| 控制變數 | 生成模型、reranker、prompt 模板、候選數、k=3、temperature=0、頁面渲染 DPI、同一份 ingest 產物 |
 | 依變數 | 見 6.2 |
 
 ### 6.2 指標
@@ -236,19 +243,21 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 |---|---|
 | **Hit@k**（k=1,3,5） | top-k 檢索頁中含任一正確頁 → 1，否則 0；取平均。text method 以 chunk 所屬頁去重後計算。 |
 | **MRR** | 第一個正確頁排名的倒數；未命中為 0；取平均。 |
-| **答案分數** | 沿用 MMLongBench-Doc 官方 `eval_score.py` 規則（Int 相等、Float 1% 容差、Str 用 ANLS≥0.5、List 逐項）。長答案先由 judge LLM 抽出短答案（官方流程）。純圖片題無標準答案，不計此項。 |
+| **答案分數** | 沿用 MMLongBench-Doc 官方 `eval_score.py` 規則（Int 相等、Float 1% 容差、Str 用 ANLS≥0.5、List 逐項）。長答案先由 judge LLM 抽出短答案（官方流程）。純圖片題問「這張圖在哪一頁」，標準答案是正確的 PDF 頁碼（Int）。 |
+| **各階段 Hit@1** | 檢索後、頁碼感知後、rerank 後的 Hit@1（混合 RAG 另有 plain RRF），取自同一次執行記錄的各階段排名。 |
+| **成對效果** | 同一批題目，文字題 vs 文字＋圖片題的 Hit@1 與答案分數。 |
 | **延遲** | 每個 step 的耗時、檢索總時間、生成時間、turn 總時間；ingest 時間另計（每份文件一次）。 |
 | **成本** | 每個 turn 的輸入／輸出 token、LLM 呼叫次數。 |
 
 ### 6.3 執行
 
-- 每份文件一個 eval case（ingest 一次），該文件的每一題是一個 turn；10 題 × 3 method = 30 次結果。
+- 每份文件一個 eval case（ingest 一次），名稱為 `case_01_<文件>` … `case_10_<文件>`；該文件的每一題是一個 turn；100 題 × 3 method = 每輪 300 筆結果。
 - 延遲受網路影響，整套重跑 **3 輪**取中位數；準確度在 temperature=0 下取第 1 輪。
 - judge 模型與生成模型不同家族（生成 `Qwen4-35B-A3B`，judge `gpt-oss-120b`）。
 
 ### 6.4 報告 `report.html`
 
-輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 5–7、Figure 4–9，皆為內嵌 SVG；Figure 1–3 為三張架構圖）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
+輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 5–7 與內嵌 SVG 圖；Figure 1–3 為三張架構圖；3.3 另有 Hit@1 對 token 與時間的取捨圖、各階段 Hit@1、Hit@k 曲線、每答對一題的 token、各步驟時間堆疊圖、各文件熱圖、正確頁排名分布與成對的圖片效果）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
 
 ---
 
@@ -259,24 +268,24 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 - HF：`yubo2333/MMLongBench-Doc`；GitHub：`mayubo2333/MMLongBench-Doc`。135 份 PDF、1,091 題，每題有 `evidence_pages`、`evidence_sources`、`answer`、`answer_format`。
 - 授權：資料 **CC BY-NC 4.0**（研究用途）。**以腳本下載，PDF 不進 repo**。
 
-### 7.2 選題規則（提案）
+### 7.2 選題規則
 
-1. 選 **3 份 ≤20 頁**、含圖表的 PDF（若不足，放寬到 ≤40 頁）。
+1. 選 **10 份 ≤60 頁**（平台上限）的 PDF，圖表類題目多的優先。
 2. 排除 `Not answerable` 與跨頁（`evidence_pages` 多於 1 頁）的題目。
-3. 文字題 4 題：2 題 `evidence_sources` 含 Figure/Chart/Table、2 題為 Pure-text。
+3. 文件要符合條件：有 3 題圖表類題目且證據頁有可抽出的圖片、還有第 4 題，另外還要有 3 個有圖片的頁面。不足 10 份時，腳本會停下並說明有幾份符合。
 
-### 7.3 圖片題（自動產生）
+### 7.3 每份文件 10 題（成對設計）
 
-- **純圖片 3 題**：從某題的證據頁抽出 PDF 內嵌圖片，取面積最大且 ≥200×200 的一張當查詢；正確頁 = 該頁。只計 Hit@k、MRR。
-- **文字＋圖片 3 題**：取 Figure/Chart 類原題，附上同頁抽出的圖片；正確頁與答案沿用原題。
-- 抽圖工具：poppler `pdfimages`（已是依賴）。
-- 產生過程由腳本完成並輸出 `data/goldset.jsonl`，人工抽查一次。
+- **文字題 4 題**：3 題圖表類 + 1 題純文字（沒有則用第 4 題圖表類）。
+- **文字＋圖片 3 題**：同樣 3 題圖表類題目，附上證據頁最大的圖片；正確頁與答案相同，以 `pair` 對應到文字題。兩者比較可以單獨看出「附上圖片」的效果。
+- **純圖片 3 題**：另外 3 頁的最大圖片；問題是「這張圖在哪一頁？」，答案是該頁碼。
+- 抽圖：poppler `pdfimages`，≥200×200 px，略過 soft mask 與近乎單色的圖。輸出 `data/eval/goldset.jsonl` 與 `data/eval/queries/`。
 
 ### 7.4 黃金集格式
 
 ```json
-{"id":"g01","doc_id":"xxx.pdf","input_type":"text|image|text+image",
- "question":"...", "query_image":"queries/g05.png",
+{"id":"d01-q05","doc_id":"xxx.pdf","input_type":"text|image|text+image","pair":"d01-p1",
+ "question":"...", "query_image":"queries/xxx-p3.png",
  "gold_pages":[3], "answer":"18.29%", "answer_format":"Float", "source":"mmlongbench|generated"}
 ```
 
@@ -294,6 +303,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | PDF 抽字 | **定案** | poppler `pdftotext` 逐頁 |
 | HTML/URL | **定案** | PixelRAG `pixelshot`（Chromium）；僅 demo，不評測 |
 | 向量儲存 | **定案** | FAISS（與 PixelRAG 相同函式庫）。每個 case 向量數 <100，用 `IndexFlatIP`（精確搜尋）；不用 PixelRAG 預設的 IVF——IVF 為百萬級資料設計，小資料下可能漏找。 |
+| Rerank | **定案** | PixelRAG 本身沒有 rerank（只檢索一次）。這裡每種方法都用生成模型，以一次 listwise 呼叫 rerank `RERANK_N = 10` 個候選（`rag_api/config.py`），頁面圖片以 768 px 送出。LLM API 也有文字 cross-encoder `BGE-Reranker-V2-M3`，但為了讓三種方法共用同一個 reranker 而不採用。兩邊的 API 都沒有能讀圖的 reranker。 |
+| 頁碼感知 | **定案** | 以規則辨識「page / p. / pg / slide N」與「第 N 頁」（阿拉伯或中文數字）；印刷頁碼取自頁面文字第一行的最後一個 token，以及最後一行的第一個與最後一個 token。 |
 | 前端技術 | **定案** | 純 HTML + JS + SSE，無建置步驟；同一份 HTML 也用來輸出靜態 demo（§5.3）。以 CSS 變數支援淺色與深色主題，method 顏色在兩種主題各有驗證過的色階。 |
 | 後端 | **定案** | Python 3.12 + FastAPI；MCP 用官方 Python SDK 2.x（`MCPServer`）；PixelRAG 釘在 GitHub commit `3991036`（PyPI 0.4.0 沒有 `pixelshot --extract-text`） |
 | 頁面圖片 | **定案** | `render_pdf` 輸出 JPEG（非 PNG），縮圖與展示版都用 JPEG |
@@ -323,8 +334,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 **評測**
 
-11. 黃金集約 10 題（文字 4、純圖片 3、文字＋圖片 3），每題含正確頁；非純圖片題含標準答案。
-12. 一個指令跑完 10 題 × 3 method（走與 UI 相同的 HTTP API），延遲重跑 3 輪，產出學術格式報告（英文與繁體中文），參考文獻經查核。
+11. 黃金集為 10 份 PDF、100 題（每份：文字 4、與文字題成對的文字＋圖片 3、純圖片 3），每題含正確頁與標準答案（純圖片題為頁碼）。
+12. 一個指令跑完 100 題 × 3 method（走與 UI 相同的 HTTP API），延遲重跑 3 輪，記錄每個檢索階段，產出學術格式報告（英文與繁體中文），參考文獻經查核。
 13. 評測產生的 case（每份文件一個）出現在 History，可點進去逐題看過程。
 
 **可觀測性與 demo**
@@ -340,6 +351,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 ---
 
 ## 結果
+
+> v0.4 的評測（100 題、含 rerank 與頁碼感知）跑完後會取代本節。以下為 v0.3 在先前 10 份題目集上的結果，沒有 rerank。
 
 資料來自 `data/eval/results.jsonl`（2026-12-21；準確度取第 1 輪，延遲取 3 輪中位數）。完整內容見平台內的 Report 或 `data/eval/report.zh-TW.html`。
 
@@ -362,7 +375,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | OpenRouter 或 voyage 服務中斷 | image / mix 兩欄失效 | 圖片 embedding 只經一個函式呼叫，可切換到備選模型（需重建索引） |
 | LLM API 延遲波動 | 延遲比較失真 | 3 輪取中位數；報告標註為 API 端到端延遲 |
 | MMLongBench 找不到夠短的 PDF | 選題規則需放寬 | 放寬到 ≤40 頁；ingest 時間在報告中照實呈現 |
-| 樣本只有 10 題 | 結論不具統計意義 | 報告明示為案例研究，提供逐題明細 |
+| 只有 10 份文件、100 題 | 小的差異不具統計意義 | 報告明示為案例研究，提供逐題明細；以成對設計看圖片效果 |
+| Rerank 增加 token 與時間 | 回答變慢、變貴 | 逐階段、逐步驟量測，報告呈現取捨 |
 | LiteLLM 可能不支援 OpenRouter 多模態 embedding 轉送 | 該呼叫不在 LiteLLM UI 中 | rag-api 自行記錄 token 與耗時，報告不依賴 LiteLLM |
 
 ---
@@ -425,9 +439,10 @@ commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a
 約 3 分鐘，事先 `docker compose up -d` 並確認 smoke 全 PASS。
 
 1. **文字問題（約 1 分鐘）**：按「+ New chat」→ 把 PixelRAG 論文 PDF 拖到右側欄（看 rendering → text → indexing 進度，完成後顯示大小、頁數與耗時）→ 問「PixelRAG 的架構圖在哪裡？描述它的流程」。三欄同時串流步驟與耗時，比較各欄命中的頁面縮圖，點開縮圖放大。
-2. **以圖搜圖（約 1 分鐘）**：同一個對話，不輸入文字，只附上架構圖截圖送出。說明文字 RAG 需要先 `caption`（把圖轉成文字）才能檢索，對照圖片 RAG 直接以圖找頁。
-3. **文字＋圖片（約 40 秒）**：附同一張圖並問「這張圖中的 embedding 步驟用什麼模型？」，看混合 RAG 的 RRF 融合結果。
-4. **收尾（約 20 秒）**：打開「multi-rag-lab」overview 頁（架構圖、重點、實例；點其中一個「Open this case」展示 ground truth 與排名），按 ◐ 切換主題，再到 Report 頁，最後切到 LiteLLM UI 用 tag `method:image` 篩選，展示 token 與延遲。
+2. **頁碼（約 30 秒）**：問「解析第一頁」。向量不含頁碼，單靠檢索找不到第 1 頁；頁碼感知規則會把它加入候選（標示 `page ref`），rerank 再把它排到三欄的第一位。
+3. **以圖搜圖（約 1 分鐘）**：同一個對話，不輸入文字，只附上架構圖截圖送出。說明文字 RAG 需要先 `caption`（把圖轉成文字）才能檢索，對照圖片 RAG 直接以圖找頁；回答會先給頁碼。
+4. **文字＋圖片（約 40 秒）**：附同一張圖並問「這張圖中的 embedding 步驟用什麼模型？」，比較各欄的 `rerank` 耗時。
+5. **收尾（約 20 秒）**：打開「multi-rag-lab」overview 頁（架構圖、重點、實例；點其中一個「Open this case」展示 ground truth 與排名），按 ◐ 切換主題，再到 Report 頁，最後切到 LiteLLM UI 用 tag `method:image` 篩選，展示 token 與延遲。
 
 ---
 

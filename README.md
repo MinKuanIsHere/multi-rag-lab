@@ -4,7 +4,7 @@
 
 A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an HTML file or a URL, then ask with text, an image, or both. **Text RAG, image RAG and mixed RAG answer side by side**, streaming every step with its tool and timing. A small evaluation on a public dataset measures how the three differ.
 
-> v0.3: models set through env, shared diagrams, an overview page with worked examples, light and dark themes. See [Quick start](#quick-start). Designs and implementation plans are in [docs/superpowers/](docs/superpowers/).
+> v0.4: every method reranks its candidates (listwise, same model for all three), questions that name a page ("page 5", "第一頁") get that page as a candidate, mixed RAG no longer buries pages without a text layer, and the evaluation grows to 100 questions on 10 PDFs. v0.3 added models set through env, shared diagrams, the overview page and light/dark themes. See [Quick start](#quick-start). Designs and implementation plans are in [docs/superpowers/](docs/superpowers/).
 
 ## Contents
 
@@ -139,10 +139,14 @@ services:
 |---|---|---|---|
 | Query has an image | `caption`: the VLM describes the query image; appended to the question | the image is used directly (multimodal embedding takes text + image) | both, as left and right |
 | `embed_query` | bge-m3 | image embedding model | both |
-| `retrieve` | top chunks → their pages (deduplicated, order kept) | top pages | **RRF** fusion of both page rankings |
-| `generate` | VLM, context = chunk text | VLM, context = page screenshots | VLM, context = page screenshots + page text |
+| `retrieve` | top chunks → their pages, 10 candidates | top 10 pages | **RRF** of both page rankings (top 20 each); a page with no text layer (< 50 characters) keeps its image rank for the missing text term |
+| page references | pages the question names ("page 5", "p. 5", "slide 5", "第五頁") are put first among the candidates: PDF page N of every PDF in the session, and pages whose header or footer prints N (a two-page spread prints two numbers) | same | same |
+| `rerank` | the generator model orders the 10 candidates in one call, seeing their **text** | … seeing their **images** | … seeing **images + text** |
+| `generate` | VLM, context = top-3 page text | VLM, context = top-3 page screenshots | VLM, context = top-3 screenshots + page text |
 
-**Fairness (same for all three columns)**: same generation model, same prompt template, same k (3 pages to the generator, 5 ranked for metrics), temperature 0, same ingest output.
+**Fairness (same for all three columns)**: same generation model, same reranker (the generation model), same prompt templates, same candidate count (`RERANK_N = 10`), same k (3 pages to the generator, 5 ranked for metrics), temperature 0, same ingest output. Each method's reranker sees only its own modality; candidates are labelled `[candidate i]`, never by page number.
+
+**Why page references are a rule, not retrieval**: vectors carry no page numbers, so "解析第一頁" embeds to nothing in particular. The rule only adds candidates; rerank still decides their order.
 
 **Follow-ups**: each turn is retrieved and generated independently; earlier answers are not added to the context. Turns in a case do not affect each other, so the evaluation asks all questions about one document in one case.
 
@@ -153,11 +157,15 @@ One SSE stream per turn; events of the three methods interleave and each carries
 ```json
 {"type":"step_start","method":"image","step":"retrieve"}
 {"type":"step_end","method":"image","step":"retrieve","ms":35,"tokens":{"in":0,"out":0}}
-{"type":"retrieval","method":"image","pages":[{"page_id":12,"page_no":2,"score":0.81,"thumb":"/cases/7/pages/12.jpg"}]}
+{"type":"retrieval","method":"image","stage":"retrieve","pages":[{"page_id":12,"page_no":2,"score":0.81,"thumb":"/cases/7/pages/12.jpg"}]}
+{"type":"retrieval","method":"image","stage":"page_ref","refs":[3],"pages":[...]}
+{"type":"retrieval","method":"image","stage":"rerank","pages":[...]}
+{"type":"rerank_fallback","method":"image"}
 {"type":"token","method":"image","delta":"Page 2"}
 {"type":"done","method":"image","total_ms":4120,"tokens":{"in":1913,"out":210},"llm_calls":3}
 {"type":"error","method":"text","step":"generate","message":"..."}
 ```
+- One `retrieval` event per stage (mixed RAG also sends `retrieve_plain`, the ranking before the fusion fix); the UI shows the latest. `rerank_fallback` means the reranker's reply could not be parsed and the previous order was kept.
 - A failure in one column does not affect the others.
 - A turn runs as a background task that appends events to SQLite; the SSE stream, history and the showcase all read that log. Closing the browser does not stop a turn, and a reconnect resumes from `Last-Event-ID`.
 
@@ -186,15 +194,15 @@ results (turn_id, method, answer, retrieved_pages_json, tokens_in, tokens_out, t
 
 ```
 ┌─ left (collapsible) ─┬──────────────── centre ─────────────────┬─ right (collapsible) ─┐
-│ multi-rag-lab     «  │ eval-0e94…                    [Files «] │ Files              »  │
-│ ◆ multi-rag-lab      │ 09:15  According to the chart on p.14…  │ 0e94….pdf          ×  │
+│ multi-rag-lab   ◐ «  │ case_02_0e94…                 [Files «] │ Files              »  │
+│ ◆ multi-rag-lab      │ 09:15  According to the chart… [text]   │ 0e94….pdf          ×  │
 │ ◆ Report             │ Ground truth: p.14 · answer "21%"       │ 1.3 MB · 15 pages     │
 │ [+ New chat]         │ ┌ Text RAG ─┬ Image RAG ─┬ Mixed RAG ┐  │ ready · 10.8s         │
-│ History              │ │ steps     │ steps      │ steps     │  │                       │
-│   pixelrag-paper.pdf │ │ × not top5│ ✓ rank 1   │ × not top5│  │ paper.pdf             │
-│   eval-2310… [eval]  │ │ thumbs    │ thumbs     │ thumbs    │  │ … indexing 48/289     │
-│   eval-0e94… [eval]  │ │ markdown  │ markdown   │ markdown  │  │                       │
-│   eval-GPL…  [eval]  │ └───────────┴────────────┴───────────┘  │ [Drop PDF/HTML here]  │
+│ History              │ │ ✓ rerank  │ ✓ rerank   │ ✓ rerank  │  │                       │
+│   pixelrag-paper.pdf │ │ × not top5│ ✓ rank 1   │ ✓ rank 2  │  │ paper.pdf             │
+│   case_01_… [eval]   │ │           │(retrieval:4│           │  │ … indexing 48/289     │
+│   case_02_… [eval]   │ │ thumbs    │ thumbs     │ thumbs    │  │                       │
+│   …                  │ └───────────┴────────────┴───────────┘  │ [Drop PDF/HTML here]  │
 │                      │ (🖼) Ask about this session's docs… Send │ [Browse] [+ URL]      │
 └──────────────────────┴─────────────────────────────────────────┴───────────────────────┘
 ```
@@ -205,8 +213,8 @@ results (turn_id, method, answer, retrieved_pages_json, tokens_in, tokens_out, t
 |---|---|
 | Left sidebar | Collapsible. "multi-rag-lab" (the **overview page**: purpose, highlights, the three diagrams, models, result charts, worked examples, findings and limitations, how to use the page), "Report" (the academic report, English or Traditional Chinese), "+ New chat", then **History**: every session newest first; the evaluation cases carry an `eval` tag. The ◐/☀ button switches between light and dark. |
 | Theme | Follows the system setting until you click the toggle; the choice is remembered (`localStorage`). Diagrams, charts and the report stay on a white card in both themes. |
-| Session view | Per question: timestamp, question, query image; three columns in fixed order text / image / mix, each with steps (tool + time, `…` while running), page thumbnails (click to enlarge), the answer rendered as markdown (sanitised with DOMPurify), tokens and total time. Follow-ups append below. |
-| Evaluation cases | Also show a **Ground truth** box (gold pages, reference answer), per column "✓ gold at rank N" or "× gold not in top 5", a green border on the gold thumbnail, and the answer score with the judge-extracted answer. Only round 1 is shown. |
+| Session view | Per question: timestamp, question, query image and an input-type tag (`text`, `image`, `text-image`); three columns in fixed order text / image / mix, each with steps (tool + time, `…` while running, including `rerank`), page thumbnails after rerank (click to enlarge; pages added by a page reference carry a `page ref` mark), the answer rendered as markdown (sanitised with DOMPurify), tokens and total time. Follow-ups append below. |
+| Evaluation cases | Also show a **Ground truth** box (gold pages, reference answer), per column "✓ gold at rank N" or "× gold not in top 5" (plus "(retrieval: M)" when rerank moved the gold page), a green border on the gold thumbnail, and the answer score with the judge-extracted answer. Only round 1 is shown. |
 | Composer | Text and/or an image only (an image alone = search by image). |
 | Right sidebar | Collapsible, sessions only: the session's files with size, pages, ingest time, and live progress while ingesting (rendering → text i/N → indexing i/N); upload PDF/HTML by button or drag-and-drop, or add a URL; failed files stay listed with their error until deleted. |
 | New session title | The first question, or the first file name if a file comes first. |
@@ -215,7 +223,7 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ### 5.3 Read-only showcase (GitHub Pages)
 
-- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~4 MB): the same app in static mode with the overview page, both reports and the three evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs.
+- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~4 MB): the same app in static mode with the overview page, both reports and the ten evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs.
 - Chat, upload, URL and New chat are disabled and a banner says "Read-only showcase — live chat runs locally". Opening a case replays it with the recorded timing ("Show all" skips ahead).
 - Live sessions are not included. Evaluation thumbnails come from MMLongBench (CC BY-NC 4.0); the banner credits the source.
 
@@ -227,8 +235,8 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 | Kind | What |
 |---|---|
-| Independent | method (text / image / mix) × input type (text / image / text+image) |
-| Controlled | generation model, prompt template, k, temperature 0, render DPI, same ingest output |
+| Independent | method (text / image / mix) × input type (text / image / text+image); retrieval stage (retrieve → page references → rerank), recorded in the same run |
+| Controlled | generation model, reranker, prompt templates, candidate count, k, temperature 0, render DPI, same ingest output |
 | Dependent | see 6.2 |
 
 ### 6.2 Metrics
@@ -237,19 +245,21 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 |---|---|
 | **Hit@k** (k = 1, 3, 5) | 1 if any gold page is in the top-k retrieved pages, else 0; averaged. Text RAG uses the pages of its chunks, deduplicated. |
 | **MRR** | Reciprocal rank of the first gold page; 0 if missed; averaged. |
-| **Answer score** | Official MMLongBench-Doc rules (`eval_score.py`: Int equality, Float 1% tolerance, Str ANLS ≥ 0.5, List per item). The judge LLM first extracts a short answer (official prompt). Image-only questions have no reference answer and are not scored on this. |
+| **Answer score** | Official MMLongBench-Doc rules (`eval_score.py`: Int equality, Float 1% tolerance, Str ANLS ≥ 0.5, List per item). The judge LLM first extracts a short answer (official prompt). Image-only questions ask "which page shows this image?"; the reference answer is the gold PDF page number (Int). |
+| **Hit@1 per stage** | Hit@1 after retrieval, after page references and after rerank (mixed RAG also with plain RRF), from the stage rankings of the same run. |
+| **Paired effect** | Text vs text+image Hit@1 and answer score over the same questions. |
 | **Latency** | Per-step time, retrieval time, generation time, total turn time; ingest time per document. |
 | **Cost** | Input/output tokens and LLM calls per turn. |
 
 ### 6.3 Runs
 
-- One evaluation case per document (ingested once); each question is a turn. 10 questions × 3 methods = 30 results per round.
+- One evaluation case per document (ingested once), titled `case_01_<document>` … `case_10_<document>`; each question is a turn. 100 questions × 3 methods = 300 results per round.
 - Latency depends on the network, so the whole set runs **3 rounds** and medians are reported; accuracy comes from round 1 (temperature 0).
 - The judge is from a different model family than the generator (generation `Qwen4-35B-A3B`, judge `gpt-oss-120b`).
 
 ### 6.4 Report
 
-`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 5–7, Figures 4–9 as inline SVG; Figures 1–3 are the three diagrams); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
+`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 5–7 and inline SVG figures; Figures 1–3 are the three diagrams; 3.3 adds trade-offs of Hit@1 against tokens and time, Hit@1 per stage, Hit@k curves, tokens per correct answer, stacked step times, a per-document heat map, gold-rank distribution and the paired image effect); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
 
 ---
 
@@ -262,22 +272,22 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ### 7.2 Selection
 
-1. **3 documents of ≤ 20 pages** with charts or figures (relaxed to ≤ 40 if needed).
+1. **10 documents of ≤ 60 pages** (the platform limit), most chart/figure questions first.
 2. No `Not answerable` questions and no multi-page evidence.
-3. 4 text questions: 2 with Figure/Chart/Table evidence, 2 pure-text.
+3. A document qualifies when it has 3 visual questions whose evidence page has an extractable picture, a fourth question, and 3 more pages with a picture. If fewer than 10 qualify, the script stops and says so.
 
-### 7.3 Generated image questions
+### 7.3 Ten questions per document (paired design)
 
-- **3 image-only**: the largest embedded image (≥ 200×200 px) on an evidence page, extracted with poppler `pdfimages`; the gold page is that page. Scored on Hit@k and MRR only.
-- **3 text + image**: a Figure/Chart question plus the image from its evidence page; gold page and answer from the original question.
-- Soft masks and near-uniform images are skipped; one query image per page.
-- Output: `data/eval/goldset.jsonl`, spot-checked by hand.
+- **4 text**: the 3 visual questions + 1 pure-text (else a 4th visual one).
+- **3 text + image**: the same 3 visual questions with the largest picture of their evidence page attached; same gold page and answer, linked to their text twin by `pair`. Comparing the two isolates the effect of attaching the image.
+- **3 image-only**: the largest picture of 3 other pages; the question is "which page shows this image?", the answer is that page number.
+- Pictures: `pdfimages`, ≥ 200×200 px; soft masks and near-uniform images are skipped. Output: `data/eval/goldset.jsonl` and `data/eval/queries/`.
 
 ### 7.4 Goldset format
 
 ```json
-{"id":"g01","doc_id":"xxx.pdf","input_type":"text|image|text+image",
- "question":"...", "query_image":"queries/q01.png",
+{"id":"d01-q05","doc_id":"xxx.pdf","input_type":"text|image|text+image","pair":"d01-p1",
+ "question":"...", "query_image":"queries/xxx-p3.png",
  "gold_pages":[3], "answer":"18.29%", "answer_format":"Float", "source":"mmlongbench|generated"}
 ```
 
@@ -295,6 +305,8 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 | PDF text | poppler `pdftotext`, per page. |
 | HTML/URL | PixelRAG `pixelshot` (Chromium); demo only. |
 | Vector store | FAISS (same library as PixelRAG), `IndexFlatIP` (exact). PixelRAG's default IVF index is built for millions of vectors and can miss results on <100. |
+| Rerank | PixelRAG itself has no rerank (single-stage dense retrieval). Here every method reranks `RERANK_N = 10` candidates (`rag_api/config.py`) with the generation model in one listwise call; page images are sent at 768 px. The LLM API also offers the text cross-encoder `BGE-Reranker-V2-M3`, not used so that all three methods share one reranker. No multimodal reranker is available on either API. |
+| Page references | Regex for "page / p. / pg / slide N" and "第 N 頁" (Arabic or Chinese numerals); printed numbers read from the first line's last token and the last line's first and last tokens of the page text. |
 | Frontend | Plain HTML + JS + SSE, no build step; vendored marked 18.4.2 and DOMPurify 3.5.2; the same page in static mode is the showcase. Light and dark themes through CSS variables. Method colours: validated categorical slots blue / orange / aqua, with separate light and dark steps (the earlier green/orange pair failed colour-blind separation). |
 | Backend | Python 3.12 + FastAPI; MCP with the official Python SDK 2.x (`MCPServer`); PixelRAG pinned to GitHub commit `3991036` (the 0.4.0 wheel lacks `pixelshot --extract-text`). |
 | Limits | ≤ 60 pages per PDF (413 above); query images ≤ 25 MP; 5 pages retrieved (for Hit@5/MRR), 3 sent to the generator. |
@@ -324,8 +336,8 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 **Evaluation**
 
-11. A goldset of ~10 questions (4 text, 3 image, 3 text + image), each with gold pages; reference answers for the non-image ones.
-12. One command runs 10 questions × 3 methods through the same HTTP API as the UI, 3 rounds for latency, and produces an academic-format report (English and Traditional Chinese) with verified references.
+11. A goldset of 100 questions on 10 PDFs (per document 4 text, 3 text + image paired with text, 3 image-only), each with gold pages and a reference answer (image-only: the page number).
+12. One command runs 100 questions × 3 methods through the same HTTP API as the UI, 3 rounds for latency, records every retrieval stage, and produces an academic-format report (English and Traditional Chinese) with verified references.
 13. Evaluation cases (one per document) appear in the History and can be opened question by question.
 
 **Observability and demo**
@@ -341,6 +353,8 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 ---
 
 ## Results
+
+> The v0.4 run (100 questions, rerank, page references) replaces this section once it is done. Below: the v0.3 run on the earlier 10-question set, without rerank.
 
 From `data/eval/results.jsonl` (2026-12-21; accuracy from round 1, latency medians over 3 rounds). Full write-up: the in-app Report or `data/eval/report.html`.
 
@@ -363,7 +377,8 @@ From `data/eval/results.jsonl` (2026-12-21; accuracy from round 1, latency media
 | OpenRouter or Voyage outage | image / mix columns fail | Image embedding is one function call; switch to an alternative model (index rebuild needed). |
 | LLM API latency varies | latency comparison is noisy | Median of 3 rounds; reported as end-to-end API latency. |
 | Too few short MMLongBench PDFs | selection rules must relax | Relax to ≤ 40 pages; report ingest time honestly. |
-| Only 10 questions | no statistical significance | Reported as a case study with per-question detail. |
+| Only 100 questions on 10 documents | small differences are not significant | Reported as a case study with per-question detail; paired design for the image effect. |
+| Rerank costs tokens and time | slower, costlier answers | Measured per stage and per step; the report shows the trade-off. |
 | LiteLLM cannot forward OpenRouter multimodal embeddings | those calls are missing from the LiteLLM UI | `IMG_EMBED_DIRECT=1` calls OpenRouter directly; rag-api records tokens and time itself. Verified not needed on 2026-12-21. |
 
 ---
@@ -426,9 +441,10 @@ Commit `docs/index.html`, then on GitHub: Settings → Pages → Deploy from a b
 About 3 minutes. Run `docker compose up -d` beforehand and check that the smoke test passes.
 
 1. **Text question (~1 min)**: "+ New chat" → drop the PixelRAG paper PDF on the right sidebar (watch rendering → text → indexing progress, then size, pages and time) → ask "Where is the PixelRAG architecture diagram? Describe its flow." The three columns stream steps and timings; compare the page thumbnails each found, and enlarge one.
-2. **Search by image (~1 min)**: same session, no text, attach a screenshot of the architecture diagram and send. Text RAG first has to `caption` the image into words; image RAG searches with the image itself.
-3. **Text + image (~40 s)**: attach the same image and ask "Which model does the embedding step in this figure use?"; look at mixed RAG's RRF fusion.
-4. **Wrap-up (~20 s)**: open the "multi-rag-lab" overview page (diagrams, highlights, worked examples; click "Open this case" on one to show ground truth and ranks), flip the ◐ theme toggle, then the Report page; finally the LiteLLM UI filtered by tag `method:image` for tokens and latency.
+2. **Page reference (~30 s)**: ask "解析第一頁". Vectors carry no page numbers, so retrieval alone misses page 1; the page-reference rule adds it (`page ref` mark) and rerank puts it first in all three columns.
+3. **Search by image (~1 min)**: same session, no text, attach a screenshot of the architecture diagram and send. Text RAG first has to `caption` the image into words; image RAG searches with the image itself; the answer starts with the page number.
+4. **Text + image (~40 s)**: attach the same image and ask "Which model does the embedding step in this figure use?"; compare each column's `rerank` time.
+5. **Wrap-up (~20 s)**: open the "multi-rag-lab" overview page (diagrams, highlights, worked examples; click "Open this case" on one to show ground truth and ranks), flip the ◐ theme toggle, then the Report page; finally the LiteLLM UI filtered by tag `method:image` for tokens and latency.
 
 ---
 
