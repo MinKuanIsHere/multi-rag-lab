@@ -2,8 +2,8 @@
 
 一個自建的網頁 agent 平台：上傳 PDF / HTML / URL，輸入文字、圖片或兩者的問題，**同時用文字 RAG、圖片 RAG、混合 RAG 三種方法回答**，即時串流每一步的工具與耗時，並用公開資料集的小型評測量化三者的差異。
 
-> 版本：v0.1 規格（2026-12-21）。尚未實作；「快速開始」將在程式碼完成後補上。
-> 技術決策見 §8：標「定案」者已確認，標「提案」者為實作時可調整的預設。
+> 版本：v0.1（2026-12-21）。程式已實作，見[快速開始](#快速開始)；實作計畫在 [docs/superpowers/plans/](docs/superpowers/plans/2026-12-21-multi-rag-lab.md)。
+> 技術決策見 §8。
 
 ## 目錄
 
@@ -18,6 +18,8 @@
 - [8. 技術決策](#8-技術決策)
 - [9. 驗收標準](#9-驗收標準)
 - [10. 風險](#10-風險)
+- [快速開始](#快速開始)
+- [Demo 錄影腳本](#demo-錄影腳本)
 - [設定](#設定)
 - [資料出處與授權](#資料出處與授權)
 - [附錄：原始需求](#附錄原始需求2026-12-19)
@@ -130,13 +132,14 @@ flowchart LR
 
 **解耦原則**：rag-api 對前端只暴露 HTTP/SSE、對 agent 只暴露 MCP；換前端或換 agent 不改 rag-api。
 
-### 2.3 部署（docker compose，提案）
+### 2.3 部署（docker compose）
 
 ```
 services:
-  litellm      # LiteLLM proxy，config 內定義 LLM API / 圖片 embedding 的模型別名
+  rag-api      # FastAPI：HTTP+SSE、靜態前端檔案（:8000）
+  mcp          # 同一份程式與資料的 MCP server，streamable HTTP（:8001/mcp）
+  litellm      # LiteLLM proxy，config 內定義模型別名 gen / judge / text-embed / img-embed（:4000）
   postgres     # LiteLLM 的 spend log 與 UI 資料
-  rag-api      # FastAPI：HTTP+SSE、MCP、靜態前端檔案
 ```
 - 前端為靜態檔案，由 rag-api 直接提供，不另起服務。
 - `data/` 以 volume 掛載，重啟不遺失。
@@ -322,13 +325,15 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | 圖片 embedding | **定案** | **OpenRouter `mongodb/voyage-multimodal-3.5`**（1024 維，$0.12/M tok）。請求格式：`input` 每項為 `{"content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]}`（文字＋圖查詢時在同一個 `content` 加 `{"type":"text",...}`，實作時驗證）。2026-12-21 探測：紅／藍方塊圖各自較接近對應顏色的文字（cos 0.419 vs 0.242），確認真的讀圖；裸 `image_url` 與 Voyage 原生 `image_base64` 格式皆回 400。備選：`cohere/embed-v4`、`google/gemini-embedding-2`；免費的 `nvidia/nemotron-3.5-embed-1b:free` 探測時服務降級無法呼叫，不採用。**本機 PixelRAG 不可行（2026-12-21 實測）**：`Qwen3-VL-Embedding-2B` bf16 在 i5-13500H CPU 上峰值 4.5GB RAM、**約 310 秒/頁**（CPU 無 bf16 硬體加速）；float32 會較快但需約 9GB RAM，超過 WSL 的 7.6GB。LLM API 上**沒有可用的圖片 embedding**：`jina-embeddings-v4-vllm-code`、`embeddinggemma-2`、`embeddinggemma-300m` 對結構化圖片輸入回 400；送 data-URL 字串雖回 200，但 token 數（147～153）與純文字模型 `embeddinggemma-300m` 相同，代表是把 base64 當文字嵌入。`Qwen3-VL-Embedding-2B` 不在模型清單中。不自行微調（無 GPU，且會污染評測）。 |
 | 生成模型（VLM） | **定案** | `Qwen4-35B-A3B`（三欄共用）。實作時確認可關閉推理模式（影響延遲與 token 公平性）。 |
 | Judge 模型 | **定案** | `gpt-oss-120b`（與生成模型不同家族） |
-| 文字 embedding | 提案 | `bge-m3`（1024 維） |
+| 文字 embedding | **定案** | `bge-m3`（1024 維） |
 | PDF 渲染 | **定案** | PixelRAG `render_pdf`（poppler, 200 DPI, 1 頁 1 圖） |
 | PDF 抽字 | **定案** | poppler `pdftotext` 逐頁 |
 | HTML/URL | **定案** | PixelRAG `pixelshot`（Chromium）；僅 demo，不評測 |
 | 向量儲存 | **定案** | FAISS（與 PixelRAG 相同函式庫）。每個 case 向量數 <100，用 `IndexFlatIP`（精確搜尋）；不用 PixelRAG 預設的 IVF——IVF 為百萬級資料設計，小資料下可能漏找。 |
 | 前端技術 | **定案** | 純 HTML + JS + SSE，無建置步驟；同一份 HTML 也用來輸出靜態 demo（§5.3） |
-| 後端 | 提案 | Python FastAPI；MCP 用官方 Python SDK（FastMCP） |
+| 後端 | **定案** | Python 3.12 + FastAPI；MCP 用官方 Python SDK 2.x（`MCPServer`）；PixelRAG 釘在 GitHub commit `3991036`（PyPI 0.4.0 沒有 `pixelshot --extract-text`） |
+| 頁面圖片 | **定案** | `render_pdf` 輸出 JPEG（非 PNG），縮圖與匯出都用 JPEG |
+| 上限 | **定案** | 單一 PDF 最多 60 頁（超過回 413）；查詢圖片最多 25MP；每次檢索取 5 頁（算 Hit@5/MRR），生成只用前 3 頁 |
 
 ### 已驗證事實（2026-12-21 探測）
 
@@ -378,6 +383,57 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ---
 
+## 快速開始
+
+需要 Docker（含 compose）。第一次建置 image 約 10 分鐘（含 Chromium 與 poppler）。
+
+```bash
+cp env.sample .env              # 填入四個變數，見「設定」
+python3 -c "import secrets; print('sk-' + secrets.token_hex(24))"   # 產生 LITELLM_MASTER_KEY
+
+docker compose up -d            # rag-api :8000、mcp :8001、litellm :4000、postgres
+docker compose run --rm rag-api python -m rag_api.smoke   # 實際打一次各模型，全部 PASS 才往下
+```
+
+| 用途 | 網址 |
+|---|---|
+| 平台 | http://localhost:8000 |
+| LiteLLM UI（token、延遲、呼叫紀錄；以 tag `method:image`、`stage:generate` 等篩選） | http://localhost:4000/ui |
+| MCP（給 Hermes 等 agent） | http://localhost:8001/mcp |
+
+**測試**（不需要 API key，使用假的 gateway）：
+
+```bash
+docker compose run --rm --no-deps rag-api pytest -q
+```
+
+**評測**：
+
+```bash
+docker compose run --rm --no-deps rag-api python -m eval.goldset          # 下載 MMLongBench 子集，產生 data/eval/goldset.jsonl
+docker compose run --rm rag-api python -m eval.run_eval --base http://rag-api:8000 --rounds 3
+docker compose run --rm --no-deps rag-api python -m eval.report           # -> data/eval/report.html
+```
+
+評測建立的 case 會以 `eval` 標記出現在平台左側清單。
+
+**接上 Hermes（加分項）**：`hermes mcp add`，URL 填 `http://localhost:8001/mcp`。MCP 的 `ingest` / `ask` 只讀 `data/uploads/` 底下的檔案（或 http(s) 網址），請先把 PDF 放進該資料夾。
+
+`data/` 由容器以 root 寫入；要清除時用 `docker compose run --rm --no-deps rag-api rm -rf data/cases data/rag.db`。
+
+---
+
+## Demo 錄影腳本
+
+約 3 分鐘，事先 `docker compose up -d` 並確認 smoke 全 PASS。
+
+1. **文字問題（約 1 分鐘）**：左側 `+` 建 case「PixelRAG 論文」→ 上傳 PixelRAG 論文 PDF（畫面顯示解析頁數與耗時）→ 問「PixelRAG 的架構圖在哪裡？描述它的流程」。三欄同時串流步驟與耗時，比較各欄命中的頁面縮圖，點開縮圖放大。
+2. **以圖搜圖（約 1 分鐘）**：同一個 case，不輸入文字，只附上架構圖截圖送出。說明文字 RAG 需要先 `caption`（把圖轉成文字）才能檢索，對照圖片 RAG 直接以圖找頁。
+3. **文字＋圖片（約 40 秒）**：附同一張圖並問「這張圖中的 embedding 步驟用什麼模型？」，看混合 RAG 的 RRF 融合結果。
+4. **收尾（約 20 秒）**：切到 LiteLLM UI，用 tag `method:image` 篩選剛才的呼叫，展示 token 與延遲；回平台按「匯出HTML」，打開離線檔案展示重播。
+
+---
+
 ## 設定
 
 複製 `env.sample` 為 `.env` 並填入：
@@ -387,8 +443,9 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | `LLM_API_BASE` | OpenAI 相容 LLM API 端點（含 `/v1`） |
 | `LLM_API_KEY` | 該端點的 API key |
 | `OPENROUTER_API_KEY` | OpenRouter API key（圖片 embedding） |
+| `LITELLM_MASTER_KEY` | LiteLLM proxy 的管理 key，任意 `sk-` 開頭的長隨機字串 |
 
-`.env` 已在 `.gitignore` 中，不會被 commit。
+`.env` 已在 `.gitignore` 中，不會被 commit。若 LiteLLM 無法轉送 OpenRouter 的多模態 embedding，可加 `IMG_EMBED_DIRECT=1` 讓 rag-api 直接呼叫 OpenRouter（該呼叫就不會出現在 LiteLLM UI）。
 
 ## 資料出處與授權
 
