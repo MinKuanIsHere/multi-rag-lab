@@ -1,0 +1,185 @@
+"""HTTP + SSE API. A turn runs as a background task writing to the store; SSE and history only read the store."""
+import asyncio
+import io
+import json
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel
+
+from . import config, index
+from .ingest import TooManyPages, ingest_pdf, ingest_url
+from .pipelines import METHODS, Query, run_turn
+from .store import Store
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+SSE_POLL_S = 0.1
+
+
+class NewCase(BaseModel):
+    title: str
+    source: str = "ui"
+
+
+def _case_dir(case_id: int) -> Path:
+    return config.CASES_DIR / str(case_id)
+
+
+def _check_query_image(data: bytes) -> Image.Image:
+    try:
+        img = Image.open(io.BytesIO(data))
+        size = img.size
+    except Exception:
+        raise HTTPException(400, "invalid image")
+    if size[0] * size[1] > config.MAX_QUERY_PIXELS:
+        raise HTTPException(400, "image too large")
+    try:
+        return img.convert("RGB")
+    except Exception:
+        raise HTTPException(400, "invalid image")
+
+
+def create_app(store: Store | None = None, gateway=None) -> FastAPI:
+    app = FastAPI(title="multi-rag-lab")
+    app.state.store = store or Store(config.DB_PATH)
+    if gateway is None:
+        from .gateway import Gateway
+        gateway = Gateway.default()
+    app.state.gateway = gateway
+    running: set[asyncio.Task] = set()  # keep references so background turns are not garbage-collected
+
+    def get_case_or_404(case_id: int) -> dict:
+        case = app.state.store.get_case(case_id)
+        if case is None:
+            raise HTTPException(404, "case not found")
+        return case
+
+    @app.post("/cases")
+    def create_case(body: NewCase):
+        return {"id": app.state.store.create_case(body.title, body.source)}
+
+    @app.get("/cases")
+    def list_cases():
+        return app.state.store.list_cases()
+
+    @app.get("/cases/{case_id}")
+    def get_case(case_id: int):
+        s = app.state.store
+        case = get_case_or_404(case_id)
+        turns = [{"turn": t, "events": s.events_after(t["id"], 0)} for t in s.list_turns(case_id)]
+        return {"case": case, "files": s.list_files(case_id), "turns": turns}
+
+    @app.delete("/cases/{case_id}")
+    def delete_case(case_id: int):
+        get_case_or_404(case_id)
+        app.state.store.delete_case(case_id)
+        shutil.rmtree(_case_dir(case_id), ignore_errors=True)
+        return {"ok": True}
+
+    @app.post("/cases/{case_id}/files")
+    async def upload(case_id: int, file: UploadFile | None = File(None), url: str | None = Form(None)):
+        s = app.state.store
+        get_case_or_404(case_id)
+        if (file is None) == (url is None):
+            raise HTTPException(400, "send exactly one of file or url")
+        t0 = time.perf_counter()
+        try:
+            if url:
+                if not url.startswith(("http://", "https://")):
+                    raise HTTPException(400, "url must start with http:// or https://")
+                file_id = s.add_file(case_id, url, "url", url)
+                await asyncio.to_thread(ingest_url, s, case_id, file_id, url)
+            else:
+                name = Path(file.filename or "upload").name
+                suffix = name.lower().rsplit(".", 1)[-1]
+                if suffix not in ("pdf", "html", "htm"):
+                    raise HTTPException(400, "only .pdf, .html and .htm files are supported")
+                saved = _case_dir(case_id) / "uploads" / f"{uuid.uuid4().hex}-{name}"
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                saved.write_bytes(await file.read())
+                kind = "pdf" if suffix == "pdf" else "html"
+                file_id = s.add_file(case_id, name, kind, "upload")
+                if kind == "pdf":
+                    await asyncio.to_thread(ingest_pdf, s, case_id, file_id, saved)
+                else:
+                    await asyncio.to_thread(ingest_url, s, case_id, file_id, saved.resolve().as_uri())
+        except TooManyPages as e:
+            raise HTTPException(413, str(e))
+        await index.build_case_index(s, app.state.gateway, case_id)
+        ingest_ms = round((time.perf_counter() - t0) * 1000)
+        pages = sum(1 for p in s.list_pages(case_id) if p["file_id"] == file_id)
+        s.set_file_ingested(file_id, pages, ingest_ms)
+        return {"file_id": file_id, "pages": pages, "ingest_ms": ingest_ms}
+
+    @app.delete("/cases/{case_id}/files/{file_id}")
+    async def delete_file(case_id: int, file_id: int):
+        s = app.state.store
+        if file_id not in {f["id"] for f in s.list_files(case_id)}:
+            raise HTTPException(404, "file not found")
+        s.delete_file(file_id)
+        shutil.rmtree(_case_dir(case_id) / "files" / str(file_id), ignore_errors=True)
+        await index.build_case_index(s, app.state.gateway, case_id)
+        return {"ok": True}
+
+    @app.post("/cases/{case_id}/turns")
+    async def ask(case_id: int, text: str | None = Form(None), image: UploadFile | None = File(None)):
+        s = app.state.store
+        get_case_or_404(case_id)
+        text = (text or "").strip() or None
+        if text is None and image is None:
+            raise HTTPException(400, "send text, an image, or both")
+        if not s.list_pages(case_id) or not (_case_dir(case_id) / "image.faiss").exists():
+            raise HTTPException(409, "case has no indexed pages yet")
+        image_path = None
+        if image is not None:
+            img = _check_query_image(await image.read())
+            image_path = _case_dir(case_id) / "queries" / f"{uuid.uuid4().hex}.png"
+            image_path.parent.mkdir(parents=True, exist_ok=True)
+            img.save(image_path, "PNG")
+        turn_id = s.add_turn(case_id, text, str(image_path) if image_path else None)
+        task = asyncio.create_task(run_turn(s, app.state.gateway, case_id, turn_id, Query(text, image_path)))
+        running.add(task)
+        task.add_done_callback(running.discard)
+        return {"turn_id": turn_id}
+
+    @app.get("/turns/{turn_id}/events")
+    async def events(turn_id: int, after: int = 0):
+        s = app.state.store
+
+        async def stream():
+            seq, done = after, sum(e["type"] == "done" for e in s.events_after(turn_id, 0) if e["seq"] <= after)
+            while done < len(METHODS):
+                for e in s.events_after(turn_id, seq):
+                    seq, done = e["seq"], done + (e["type"] == "done")
+                    yield f"id: {e['seq']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
+                if done < len(METHODS):
+                    await asyncio.sleep(SSE_POLL_S)
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.get("/cases/{case_id}/pages/{page_id}.jpg")
+    def page_image(case_id: int, page_id: int):
+        page = next((p for p in app.state.store.list_pages(case_id) if p["id"] == page_id), None)
+        if page is None:
+            raise HTTPException(404, "page not found")
+        return FileResponse(page["image_path"], media_type="image/jpeg")
+
+    @app.get("/")
+    def home():
+        return FileResponse(WEB_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR, check_dir=False), name="static")
+    return app
+
+
+def __getattr__(name: str):
+    # `uvicorn rag_api.app:app` builds the real app lazily, so importing this module in tests touches no data dir.
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)
