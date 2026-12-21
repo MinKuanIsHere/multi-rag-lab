@@ -69,6 +69,22 @@ def test_page_reference_mismatch():
     assert found == [{"id": "g01", "mentioned": 5, "gold_pages": [4], "ranks": {"text": 3, "image": None, "mix": 2}}]
 
 
+def test_results_not_matching_goldset(tmp_path):
+    """A regenerated goldset next to old results must not take down the landing page."""
+    import json
+    import sqlite3
+
+    from eval.overview import from_dir
+    results, gold = _data()
+    (tmp_path / "goldset.jsonl").write_text(json.dumps(gold["g01"]) + "\n")
+    stray = [{**r, "id": "gXX"} for r in results]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in stray))
+    db = tmp_path / "rag.db"
+    sqlite3.connect(db).executescript("CREATE TABLE pages(case_id); CREATE TABLE chunks(case_id, page_id);")
+    html = from_dir(tmp_path, db, model_specs({}))
+    assert "No evaluation results yet" in html and "gXX" not in html
+
+
 def test_example_links_to_case():
     results, gold = _data()
     html = build_overview(results, gold, model_specs({}), {})

@@ -71,7 +71,8 @@ def _example(e: dict) -> str:
 
 def build_overview(results: list[dict] | None, gold: dict | None, models: list[ModelSpec],
                    textless: dict[str, tuple[int, int]]) -> str:
-    have = bool(results and gold)
+    results = [r for r in results or [] if gold and r["id"] in gold]  # stale rows from an older goldset
+    have = any(r["round"] == 1 for r in results)
     acc = hit1(results, gold) if have else {}
     first = [r for r in results or [] if r["round"] == 1]
     tokens = {m: median(r["tokens_in"] for r in results if r["method"] == m)
@@ -150,5 +151,5 @@ def from_dir(eval_dir: Path, db_path: Path, models: list[ModelSpec]) -> str:
     if not (results_path.exists() and gold_path.exists()):
         return build_overview(None, None, models, {})
     gold = {g["id"]: g for g in map(json.loads, gold_path.read_text().splitlines())}
-    results = [json.loads(line) for line in results_path.read_text().splitlines()]
+    results = [r for r in map(json.loads, results_path.read_text().splitlines()) if r["id"] in gold]
     return build_overview(results, gold, models, textless_pages(db_path, results, gold))
