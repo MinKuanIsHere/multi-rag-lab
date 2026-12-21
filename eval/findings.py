@@ -1,6 +1,6 @@
 """Facts computed from round-1 results, shared by the report and the overview page."""
 import re
-from statistics import mean
+from statistics import mean, median
 
 METHODS = ("text", "image", "mix")
 INPUT_TYPES = ("text", "image", "text+image")
@@ -75,3 +75,100 @@ def page_reference_mismatches(results: list[dict], gold: dict) -> list[dict]:
         ranks = {r["method"]: gold_rank(r["ranked_page_nos"], g["gold_pages"]) for r in rows if r["id"] == qid}
         out.append({"id": qid, "mentioned": int(match.group(1)), "gold_pages": g["gold_pages"], "ranks": ranks})
     return out
+
+
+# --- v4: stages, trade-offs, documents, pairs -------------------------------------------------------------------
+STEPS = ("caption", "embed_query", "retrieve", "rerank", "generate")
+STAGES = ("retrieve_plain", "retrieve", "page_ref", "rerank")
+
+
+def _hit(r: dict, gold: dict, ranking: list[int] | None = None, k: int = 1) -> bool:
+    rank = gold_rank(r["ranked_page_nos"] if ranking is None else ranking, gold[r["id"]]["gold_pages"])
+    return rank is not None and rank <= k
+
+
+def _by_method(rows: list[dict]) -> dict[str, list[dict]]:
+    return {m: [r for r in rows if r["method"] == m] for m in METHODS if any(r["method"] == m for r in rows)}
+
+
+def stage_hit1(results: list[dict], gold: dict) -> dict[str, dict[str, float]]:
+    """Hit@1 after each retrieval stage, per method; {} for results recorded before v4 (no stages)."""
+    out = {}
+    for m, rows in _by_method([r for r in _first(results, gold) if r.get("stage_rankings")]).items():
+        out[m] = {s: mean(_hit(r, gold, r["stage_rankings"][s]) for r in rows)
+                  for s in STAGES if all(s in r["stage_rankings"] for r in rows)}
+    return out
+
+
+def hit_curve(results: list[dict], gold: dict) -> dict[str, list[float]]:
+    return {m: [mean(_hit(r, gold, k=k) for r in rows) for k in range(1, 6)]
+            for m, rows in _by_method(_first(results, gold)).items()}
+
+
+def tradeoff(results: list[dict], gold: dict) -> dict[str, dict[str, tuple[float, float, float]]]:
+    """Per input type and method: (Hit@1 in round 1, median input tokens, median ms over all rounds)."""
+    known = [r for r in results if r["id"] in gold]
+    out = {}
+    for x in INPUT_TYPES:
+        first = _by_method([r for r in _first(results, gold) if gold[r["id"]]["input_type"] == x])
+        every = _by_method([r for r in known if gold[r["id"]]["input_type"] == x])
+        if first:
+            out[x] = {m: (mean(_hit(r, gold) for r in rows), median(r["tokens_in"] for r in every[m]),
+                          median(r["total_ms"] for r in every[m])) for m, rows in first.items()}
+    return out
+
+
+def tokens_per_correct(results: list[dict], gold: dict) -> dict[str, float | None]:
+    out = {}
+    for m, rows in _by_method(_first(results, gold)).items():
+        hits = sum(_hit(r, gold) for r in rows)
+        out[m] = sum(r["tokens_in"] for r in rows) / hits if hits else None
+    return out
+
+
+def step_medians(results: list[dict]) -> dict[str, dict[str, float]]:
+    return {m: {s: median(r["step_ms"][s] for r in rows if s in r["step_ms"])
+                for s in STEPS if any(s in r["step_ms"] for r in rows)}
+            for m, rows in _by_method(results).items()}
+
+
+def per_doc_hit1(results: list[dict], gold: dict) -> dict[str, dict[str, float]]:
+    rows = _first(results, gold)
+    docs = list(dict.fromkeys(gold[r["id"]]["doc_id"] for r in rows))
+    return {d: {m: mean(_hit(r, gold) for r in sel) for m, sel in
+                _by_method([r for r in rows if gold[r["id"]]["doc_id"] == d]).items()} for d in docs}
+
+
+def rank_buckets(results: list[dict], gold: dict) -> dict[str, tuple[int, int, int]]:
+    """Per method: questions with the gold page at rank 1, at ranks 2-5, and not in the top 5."""
+    out = {}
+    for m, rows in _by_method(_first(results, gold)).items():
+        ranks = [gold_rank(r["ranked_page_nos"][:5], gold[r["id"]]["gold_pages"]) for r in rows]
+        out[m] = (ranks.count(1), sum(1 for x in ranks if x and x > 1), ranks.count(None))
+    return out
+
+
+def paired(results: list[dict], gold: dict) -> dict[str, dict[str, tuple[float, float]]]:
+    """Per method, over the text / text+image pairs: (text, text+image) for Hit@1 and answer score."""
+    out = {}
+    for m, rows in _by_method([r for r in _first(results, gold) if gold[r["id"]].get("pair")]).items():
+        side = lambda x: [r for r in rows if gold[r["id"]]["input_type"] == x]  # noqa: E731
+        text, both = side("text"), side("text+image")
+        if text and both:
+            score = lambda sel: mean(r["score"] or 0.0 for r in sel)  # noqa: E731
+            out[m] = {"hit1": (mean(_hit(r, gold) for r in text), mean(_hit(r, gold) for r in both)),
+                      "score": (score(text), score(both))}
+    return out
+
+
+def rerank_effect(results: list[dict], gold: dict) -> dict[str, tuple[float, float]]:
+    return {m: (s["page_ref"], s["rerank"]) for m, s in stage_hit1(results, gold).items()
+            if "page_ref" in s and "rerank" in s}
+
+
+def page_ref_effect(results: list[dict], gold: dict) -> tuple[dict[str, tuple[float, float]], int]:
+    """Hit@1 before and after page references, per method, and how many questions named a page."""
+    stages = stage_hit1(results, gold)
+    per_method = {m: (s["retrieve"], s["page_ref"]) for m, s in stages.items() if "retrieve" in s and "page_ref" in s}
+    questions = len({r["id"] for r in _first(results, gold) if r.get("page_refs")})
+    return per_method, questions

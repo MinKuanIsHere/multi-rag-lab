@@ -1,0 +1,75 @@
+from pytest import approx
+
+from eval import findings
+
+GOLD = {
+    "d1-q1": {"doc_id": "a.pdf", "input_type": "text", "gold_pages": [2], "pair": "d1-p1"},
+    "d1-q2": {"doc_id": "a.pdf", "input_type": "text+image", "gold_pages": [2], "pair": "d1-p1"},
+    "d1-q3": {"doc_id": "a.pdf", "input_type": "image", "gold_pages": [5], "pair": None},
+    "d2-q1": {"doc_id": "b.pdf", "input_type": "text", "gold_pages": [3], "pair": "d2-p1"},
+    "d2-q2": {"doc_id": "b.pdf", "input_type": "text+image", "gold_pages": [3], "pair": "d2-p1"},
+    "d2-q3": {"doc_id": "b.pdf", "input_type": "image", "gold_pages": [7], "pair": None},
+}
+TEXT = {  # id: (retrieve, page_ref, rerank, score)
+    "d1-q1": ([1, 2], [1, 2], [2, 1], 1.0), "d1-q2": ([1, 2], [1, 2], [1, 2], 0.0), "d1-q3": ([9], [9], [9], 0.0),
+    "d2-q1": ([3], [3], [3], 1.0), "d2-q2": ([3], [3], [3], 1.0), "d2-q3": ([1, 7], [7, 1], [7, 1], 1.0),
+}
+COST = {"text": (100, 1000), "image": (300, 3000), "mix": (400, 4000)}
+
+
+def _row(qid, method, stages, score):
+    tokens, ms = COST[method]
+    return {"round": 1, "id": qid, "input_type": GOLD[qid]["input_type"], "method": method,
+            "pair": GOLD[qid]["pair"], "ranked_page_nos": stages["rerank"], "stage_rankings": stages,
+            "page_refs": [7] if qid == "d2-q3" else [], "score": score, "tokens_in": tokens, "total_ms": ms,
+            "step_ms": {"embed_query": 100, "retrieve": 10, "rerank": 200, "generate": ms - 310}}
+
+
+def _results():
+    rows = []
+    for qid, g in GOLD.items():
+        r, p, rr, score = TEXT[qid]
+        gold = g["gold_pages"]
+        rows.append(_row(qid, "text", {"retrieve": r, "page_ref": p, "rerank": rr}, score))
+        rows.append(_row(qid, "image", {"retrieve": gold, "page_ref": gold, "rerank": gold}, 1.0))
+        rows.append(_row(qid, "mix", {"retrieve_plain": [9], "retrieve": gold, "page_ref": gold, "rerank": gold}, 0.5))
+    rows.append({**rows[0], "round": 2})  # later rounds count for cost only
+    rows.append({**rows[0], "id": "stale"})  # not in the goldset: ignored
+    return rows
+
+
+def test_stage_hit1():
+    s = findings.stage_hit1(_results(), GOLD)
+    assert s["text"] == approx({"retrieve": 1 / 3, "page_ref": 0.5, "rerank": 2 / 3})
+    assert s["image"] == approx({"retrieve": 1.0, "page_ref": 1.0, "rerank": 1.0})
+    assert s["mix"] == approx({"retrieve_plain": 0.0, "retrieve": 1.0, "page_ref": 1.0, "rerank": 1.0})
+
+
+def test_hit_curve_and_buckets():
+    assert findings.hit_curve(_results(), GOLD)["text"] == approx([4 / 6, 5 / 6, 5 / 6, 5 / 6, 5 / 6])
+    assert findings.rank_buckets(_results(), GOLD)["text"] == (4, 1, 1)
+
+
+def test_cost_measures():
+    assert findings.tokens_per_correct(_results(), GOLD) == approx({"text": 150.0, "image": 300.0, "mix": 400.0})
+    assert findings.step_medians(_results())["text"]["rerank"] == 200
+    trade = findings.tradeoff(_results(), GOLD)
+    assert trade["text"]["text"] == approx((1.0, 100, 1000)) and trade["image"]["text"] == approx((0.5, 100, 1000))
+
+
+def test_per_doc_and_pairs():
+    per_doc = findings.per_doc_hit1(_results(), GOLD)
+    assert per_doc["a.pdf"]["text"] == approx(1 / 3) and per_doc["b.pdf"]["text"] == 1.0
+    assert findings.paired(_results(), GOLD)["text"] == {"hit1": approx((1.0, 0.5)), "score": approx((1.0, 0.5))}
+
+
+def test_stage_effects():
+    assert findings.rerank_effect(_results(), GOLD)["text"] == approx((0.5, 2 / 3))
+    per_method, questions = findings.page_ref_effect(_results(), GOLD)
+    assert per_method["text"] == approx((1 / 3, 0.5)) and questions == 1
+
+
+def test_old_results_without_stages():
+    old = [{k: v for k, v in r.items() if k not in ("stage_rankings", "page_refs")} for r in _results()]
+    assert findings.stage_hit1(old, GOLD) == {} and findings.rerank_effect(old, GOLD) == {}
+    assert findings.page_ref_effect(old, GOLD) == ({}, 0)
