@@ -17,6 +17,10 @@ class TooManyPages(Exception):
         self.pages = pages
 
 
+class UnreadablePdf(Exception):
+    """poppler could not open the file (corrupt, encrypted, or not a PDF)."""
+
+
 def _file_dir(case_id: int, file_id: int) -> Path:
     return config.CASES_DIR / str(case_id) / "files" / str(file_id)
 
@@ -37,8 +41,11 @@ def chunk_text(text: str, size: int = config.CHUNK_CHARS, overlap: int = config.
 
 
 def _pdf_pages(pdf: Path) -> int:
-    out = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, check=True).stdout
-    return int(re.search(r"^Pages:\s+(\d+)", out, re.M).group(1))
+    res = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True)
+    match = re.search(r"^Pages:\s+(\d+)", res.stdout, re.M)
+    if res.returncode != 0 or not match or int(match.group(1)) == 0:
+        raise UnreadablePdf(res.stderr.strip())
+    return int(match.group(1))
 
 
 def _pdf_page_text(pdf: Path, page_no: int) -> str:
@@ -51,7 +58,11 @@ def _tiles(tile_dir: Path) -> list[Path]:
 
 
 def ingest_pdf(store: Store, case_id: int, file_id: int, pdf_path: Path) -> list[int]:
-    pages = _pdf_pages(pdf_path)
+    try:
+        pages = _pdf_pages(pdf_path)
+    except UnreadablePdf:
+        store.delete_file(file_id)
+        raise
     if pages > config.MAX_PAGES:
         store.delete_file(file_id)
         raise TooManyPages(pages)

@@ -45,6 +45,14 @@ async def test_export_is_self_contained(store, tmp_path, monkeypatch):
     assert "/cases/" not in data and "/turns/" not in data
 
 
+async def test_export_escapes_markup_in_case_data(store, tmp_path, monkeypatch):
+    case, turn = await _finished_case(store, tmp_path, monkeypatch)
+    store.append_event(turn, {"type": "token", "method": "text", "delta": "<!--<script>x</script>"})
+    raw = re.search(r'<script id="case-data" type="application/json">(.*?)</script>',
+                    export_case(store, case), re.S).group(1)
+    assert "<" not in raw
+
+
 async def test_export_embeds_all_events(store, tmp_path, monkeypatch):
     case, turn = await _finished_case(store, tmp_path, monkeypatch)
     data = _case_data(export_case(store, case))

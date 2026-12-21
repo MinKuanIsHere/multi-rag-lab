@@ -1,11 +1,14 @@
 import asyncio
 import io
 import json
+import threading
 
 import httpx
 import pytest
 from PIL import Image
 
+from rag_api import app as app_module
+from rag_api import config
 from rag_api.app import create_app
 from tests.fakes import FakeGateway
 
@@ -109,3 +112,69 @@ async def test_upload_too_many_pages_is_413(client, pdf_factory):
     assert resp.status_code == 413
     assert resp.json()["detail"] == "PDF has 61 pages; the limit is 60"
     assert (await client.get(f"/cases/{case}")).json()["files"] == []
+    assert not any((config.CASES_DIR / str(case) / "uploads").glob("*"))
+
+
+async def _sse_raw(client, path, headers=None):
+    async with client.stream("GET", path, headers=headers or {}) as resp:
+        if resp.status_code != 200:
+            return resp.status_code, []
+        return 200, [json.loads(line[6:]) async for line in resp.aiter_lines() if line.startswith("data: ")]
+
+
+async def test_sse_resumes_from_last_event_id(client, store, pdf_factory):
+    case = await _case(client)
+    await _upload(client, case, pdf_factory(["alpha"]))
+    turn = (await client.post(f"/cases/{case}/turns", data={"text": "alpha?"})).json()["turn_id"]
+    await _sse(client, turn)
+    status, events = await _sse_raw(client, f"/turns/{turn}/events", {"Last-Event-ID": "5"})
+    assert status == 200 and events[0]["seq"] == 6
+
+
+async def test_sse_unknown_turn_is_404(client):
+    status, _ = await _sse_raw(client, "/turns/999/events")
+    assert status == 404
+
+
+async def test_sse_finishes_interrupted_turn(client, store, pdf_factory):
+    case = await _case(client)
+    turn = store.add_turn(case, "q", None)  # a turn whose task died (e.g. server restart) after one method finished
+    store.append_event(turn, {"type": "done", "method": "text", "total_ms": 1, "tokens": {"in": 0, "out": 0}, "llm_calls": 0})
+    status, events = await _sse_raw(client, f"/turns/{turn}/events")
+    assert status == 200
+    assert sorted(e["method"] for e in events if e["type"] == "done") == ["image", "mix", "text"]
+    assert {e["method"] for e in events if e["type"] == "error"} == {"image", "mix"}
+
+
+async def test_corrupt_pdf_is_400_without_file_row(client):
+    case = await _case(client)
+    resp = await client.post(f"/cases/{case}/files", files={"file": ("bad.pdf", b"%PDF-1.4 garbage", "application/pdf")})
+    assert (resp.status_code, resp.json()["detail"]) == (400, "could not read PDF")
+    assert (await client.get(f"/cases/{case}")).json()["files"] == []
+    assert not any((config.CASES_DIR / str(case) / "uploads").glob("*"))
+
+
+async def test_delete_file_removes_its_upload(client, pdf_factory):
+    case = await _case(client)
+    file_id = (await _upload(client, case, pdf_factory(["alpha"]))).json()["file_id"]
+    assert (await client.delete(f"/cases/{case}/files/{file_id}")).status_code == 200
+    assert not any((config.CASES_DIR / str(case) / "uploads").glob("*"))
+
+
+async def test_ask_while_ingesting_is_409(client, pdf_factory, monkeypatch):
+    case = await _case(client)
+    await _upload(client, case, pdf_factory(["alpha"]))
+    release = threading.Event()
+    real = app_module.ingest_pdf
+
+    def slow_ingest(*args):
+        release.wait(5)
+        return real(*args)
+
+    monkeypatch.setattr(app_module, "ingest_pdf", slow_ingest)
+    upload = asyncio.create_task(_upload(client, case, pdf_factory(["bravo"], name="second.pdf")))
+    await asyncio.sleep(0.3)
+    resp = await client.post(f"/cases/{case}/turns", data={"text": "alpha?"})
+    release.set()
+    await upload
+    assert (resp.status_code, resp.json()["detail"]) == (409, "case has no indexed pages yet")

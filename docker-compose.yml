@@ -6,7 +6,7 @@ services:
     volumes:
       - ./:/app
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"  # localhost only: these services have no auth and spend API tokens
     depends_on:
       - litellm
 
@@ -17,7 +17,7 @@ services:
       - ./:/app
     command: ["python", "-m", "rag_api.mcp_server"]
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     depends_on:
       - litellm
 
@@ -31,7 +31,7 @@ services:
       - ./litellm/config.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     depends_on:
       - postgres
 

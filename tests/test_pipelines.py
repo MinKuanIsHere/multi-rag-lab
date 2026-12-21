@@ -92,6 +92,18 @@ async def test_one_method_failure_isolated(store):
     assert answer == "第2頁。"
 
 
+async def test_stale_index_page_ids_are_skipped(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    gone = store.list_pages(case)[0]
+    store._exec("DELETE FROM pages WHERE id=?", (gone["id"],))  # the index still lists it, as during a re-index
+    _, events = await _run(store, gw, case, Query("alpha?", None))
+    assert not [e for e in events if e["type"] == "error"]
+    for e in events:
+        if e["type"] == "retrieval":
+            assert gone["id"] not in [p["page_id"] for p in e["pages"]]
+
+
 async def test_scanned_pdf_text_method_reports_no_text(store):
     gw = FakeGateway()
     case = await _case(store, gw, with_chunks=False)

@@ -96,6 +96,9 @@ class _Run:
         return vecs[0]
 
     def set_retrieved(self, ranked: list[tuple[int, float]]) -> None:
+        # The index may be newer or older than the turn's snapshot (a file added or deleted meanwhile).
+        self.pages = {p["id"]: p for p in self.store.list_pages(self.case_id)}
+        ranked = [(pid, score) for pid, score in ranked if pid in self.pages]
         self.retrieved = [{"page_id": pid, "file_id": self.pages[pid]["file_id"],
                            "page_no": self.pages[pid]["page_no"], "score": round(score, 4),
                            "thumb": f"/cases/{self.case_id}/pages/{pid}.jpg"}

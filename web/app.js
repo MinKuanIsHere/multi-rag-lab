@@ -4,6 +4,7 @@ const OFFLINE = document.getElementById("case-data");
 const $ = (sel) => document.querySelector(sel);
 let currentCase = null;
 let replayTimers = [];
+let liveSources = [];  // open EventSources; closed whenever the case view is redrawn
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -82,6 +83,21 @@ function turnView(turn) {
 function clearReplay() {
   replayTimers.forEach(clearTimeout);
   replayTimers = [];
+  liveSources.forEach((s) => s.close());
+  liveSources = [];
+}
+
+// Stream a turn's events after `after` into its view until all three methods are done.
+function follow(turnId, view, after = 0) {
+  const source = new EventSource(`/turns/${turnId}/events?after=${after}`);
+  liveSources.push(source);
+  let done = 0;
+  source.onmessage = (msg) => {
+    const e = JSON.parse(msg.data);
+    view.apply(e);
+    if (e.type === "done" && ++done === METHODS.length) source.close();
+  };
+  return source;
 }
 
 function renderCase(detail, mode) {
@@ -103,6 +119,16 @@ function renderCase(detail, mode) {
     }
   } else {
     views.forEach(({ view, events }) => events.forEach(view.apply));
+  }
+  if (!OFFLINE) {
+    // A turn still running (page refreshed or redrawn mid-answer) continues from its last stored event.
+    turns.forEach((t, i) => {
+      const finished = t.events.filter((e) => e.type === "done").length;
+      if (finished < METHODS.length) {
+        const last = t.events.length ? t.events[t.events.length - 1].seq : 0;
+        follow(t.turn.id, views[i].view, last);
+      }
+    });
   }
 }
 
@@ -160,13 +186,7 @@ async function ask(ev) {
   $("#empty-hint")?.remove();
   $("#turns").append(view.el);
   view.el.scrollIntoView({ behavior: "smooth" });
-  const source = new EventSource(`/turns/${turnId}/events`);
-  let done = 0;
-  source.onmessage = (msg) => {
-    const e = JSON.parse(msg.data);
-    view.apply(e);
-    if (e.type === "done" && ++done === METHODS.length) source.close();
-  };
+  follow(turnId, view);
 }
 
 function initLive() {

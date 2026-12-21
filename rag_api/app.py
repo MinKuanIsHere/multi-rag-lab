@@ -7,7 +7,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from . import config, index
 from .export import WEB_DIR, case_detail, export_case
-from .ingest import TooManyPages, ingest_pdf, ingest_url
+from .ingest import TooManyPages, UnreadablePdf, ingest_pdf, ingest_url
 from .pipelines import METHODS, Query, run_turn
 from .store import Store
 
@@ -52,7 +52,8 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         from .gateway import Gateway
         gateway = Gateway.default()
     app.state.gateway = gateway
-    running: set[asyncio.Task] = set()  # keep references so background turns are not garbage-collected
+    running: dict[int, asyncio.Task] = {}  # turn_id -> task; also keeps background turns from being garbage-collected
+    ingesting: dict[int, int] = {}  # case_id -> uploads in progress; questions wait until the index is rebuilt
 
     def get_case_or_404(case_id: int) -> dict:
         case = app.state.store.get_case(case_id)
@@ -99,31 +100,44 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         get_case_or_404(case_id)
         if (file is None) == (url is None):
             raise HTTPException(400, "send exactly one of file or url")
-        t0 = time.perf_counter()
+        if url and not url.startswith(("http://", "https://")):
+            raise HTTPException(400, "url must start with http:// or https://")
+        if file:
+            name = Path(file.filename or "upload").name
+            suffix = name.lower().rsplit(".", 1)[-1]
+            if suffix not in ("pdf", "html", "htm"):
+                raise HTTPException(400, "only .pdf, .html and .htm files are supported")
+        t0, saved, file_id = time.perf_counter(), None, None
+        ingesting[case_id] = ingesting.get(case_id, 0) + 1
         try:
             if url:
-                if not url.startswith(("http://", "https://")):
-                    raise HTTPException(400, "url must start with http:// or https://")
                 file_id = s.add_file(case_id, url, "url", url)
                 await asyncio.to_thread(ingest_url, s, case_id, file_id, url)
             else:
-                name = Path(file.filename or "upload").name
-                suffix = name.lower().rsplit(".", 1)[-1]
-                if suffix not in ("pdf", "html", "htm"):
-                    raise HTTPException(400, "only .pdf, .html and .htm files are supported")
                 saved = _case_dir(case_id) / "uploads" / f"{uuid.uuid4().hex}-{name}"
                 saved.parent.mkdir(parents=True, exist_ok=True)
                 saved.write_bytes(await file.read())
                 kind = "pdf" if suffix == "pdf" else "html"
-                file_id = s.add_file(case_id, name, kind, "upload")
+                file_id = s.add_file(case_id, name, kind, str(saved))
                 if kind == "pdf":
                     await asyncio.to_thread(ingest_pdf, s, case_id, file_id, saved)
                 else:
                     # pixelshot takes a plain path for local files; it mangles file:// URLs into a relative path.
                     await asyncio.to_thread(ingest_url, s, case_id, file_id, str(saved.resolve()))
-        except TooManyPages as e:
-            raise HTTPException(413, str(e))
-        await index.build_case_index(s, app.state.gateway, case_id)
+            await index.build_case_index(s, app.state.gateway, case_id)
+        except Exception as e:
+            if file_id is not None:  # no half-written file: drop its row, page images and upload
+                s.delete_file(file_id)
+                shutil.rmtree(_case_dir(case_id) / "files" / str(file_id), ignore_errors=True)
+            if saved:
+                saved.unlink(missing_ok=True)
+            if isinstance(e, TooManyPages):
+                raise HTTPException(413, str(e))
+            if isinstance(e, UnreadablePdf):
+                raise HTTPException(400, "could not read PDF")
+            raise
+        finally:
+            ingesting[case_id] -= 1
         ingest_ms = round((time.perf_counter() - t0) * 1000)
         pages = sum(1 for p in s.list_pages(case_id) if p["file_id"] == file_id)
         s.set_file_ingested(file_id, pages, ingest_ms)
@@ -132,10 +146,14 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
     @app.delete("/cases/{case_id}/files/{file_id}")
     async def delete_file(case_id: int, file_id: int):
         s = app.state.store
-        if file_id not in {f["id"] for f in s.list_files(case_id)}:
+        row = next((f for f in s.list_files(case_id) if f["id"] == file_id), None)
+        if row is None:
             raise HTTPException(404, "file not found")
         s.delete_file(file_id)
         shutil.rmtree(_case_dir(case_id) / "files" / str(file_id), ignore_errors=True)
+        uploads = (_case_dir(case_id) / "uploads").resolve()
+        if uploads in Path(row["origin"]).resolve().parents:
+            Path(row["origin"]).unlink(missing_ok=True)
         await index.build_case_index(s, app.state.gateway, case_id)
         return {"ok": True}
 
@@ -146,7 +164,7 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         text = (text or "").strip() or None
         if text is None and image is None:
             raise HTTPException(400, "send text, an image, or both")
-        if not s.list_pages(case_id) or not (_case_dir(case_id) / "image.faiss").exists():
+        if ingesting.get(case_id) or not s.list_pages(case_id) or not (_case_dir(case_id) / "image.faiss").exists():
             raise HTTPException(409, "case has no indexed pages yet")
         image_path = None
         if image is not None:
@@ -156,22 +174,44 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
             img.save(image_path, "PNG")
         turn_id = s.add_turn(case_id, text, str(image_path) if image_path else None)
         task = asyncio.create_task(run_turn(s, app.state.gateway, case_id, turn_id, Query(text, image_path)))
-        running.add(task)
-        task.add_done_callback(running.discard)
+        running[turn_id] = task
+        task.add_done_callback(lambda _: running.pop(turn_id, None))
         return {"turn_id": turn_id}
 
-    @app.get("/turns/{turn_id}/events")
-    async def events(turn_id: int, after: int = 0):
+    def finish_interrupted(turn_id: int) -> None:
+        """A turn with no running task (server restart, crash) gets error + done for each unfinished method."""
         s = app.state.store
+        finished = {e["method"] for e in s.events_after(turn_id, 0) if e["type"] == "done"}
+        for m in METHODS:
+            if m not in finished:
+                s.append_event(turn_id, {"type": "error", "method": m, "step": None,
+                                         "message": "interrupted: the server stopped before this answer finished"})
+                s.append_event(turn_id, {"type": "done", "method": m, "total_ms": 0,
+                                         "tokens": {"in": 0, "out": 0}, "llm_calls": 0})
+
+    @app.get("/turns/{turn_id}/events")
+    async def events(turn_id: int, request: Request, after: int = 0):
+        s = app.state.store
+        if s.get_turn(turn_id) is None:
+            raise HTTPException(404, "turn not found")
+        # EventSource reconnects with Last-Event-ID; resume there instead of replaying the whole turn.
+        after = max(after, int(request.headers.get("last-event-id") or 0))
 
         async def stream():
             seq, done = after, sum(e["type"] == "done" for e in s.events_after(turn_id, 0) if e["seq"] <= after)
             while done < len(METHODS):
-                for e in s.events_after(turn_id, seq):
+                new = s.events_after(turn_id, seq)
+                for e in new:
                     seq, done = e["seq"], done + (e["type"] == "done")
                     yield f"id: {e['seq']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
-                if done < len(METHODS):
-                    await asyncio.sleep(SSE_POLL_S)
+                if done >= len(METHODS):
+                    break
+                if not new and turn_id not in running:
+                    if s.get_turn(turn_id) is None:  # case deleted mid-turn
+                        break
+                    finish_interrupted(turn_id)
+                    continue
+                await asyncio.sleep(SSE_POLL_S)
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 

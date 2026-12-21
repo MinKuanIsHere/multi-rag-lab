@@ -40,7 +40,8 @@ def _inline_images(store: Store, case_id: int, detail: dict) -> dict:
 
 def export_case(store: Store, case_id: int) -> str:
     detail = _inline_images(store, case_id, case_detail(store, case_id))
-    data = json.dumps(detail, ensure_ascii=False).replace("</", "<\\/")
+    # Escape every "<" so no text (e.g. "<!--<script>") can change how the browser parses this script block.
+    data = json.dumps(detail, ensure_ascii=False).replace("<", "\\u003c")
     html = (WEB_DIR / "index.html").read_text()
     html = html.replace('<link rel="stylesheet" href="/static/style.css">',
                         f"<style>\n{(WEB_DIR / 'style.css').read_text()}\n</style>")
