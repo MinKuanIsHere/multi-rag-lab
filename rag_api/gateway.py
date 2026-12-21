@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 from PIL import Image
 
 from . import config
+from .models import model_specs
 
 Tags = dict
 
@@ -63,7 +64,7 @@ class Gateway:
         client = AsyncOpenAI(base_url=config.GATEWAY_URL, api_key=config.GATEWAY_KEY or "none")
         if os.environ.get("IMG_EMBED_DIRECT") == "1":
             direct = AsyncOpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
-            return cls(client, direct, "mongodb/voyage-multimodal-3.5")
+            return cls(client, direct, model_specs()[3].display)
         return cls(client)
 
     async def chat_stream(self, messages: list[dict], *, alias: str, tags: Tags) -> AsyncIterator[str | Usage]:

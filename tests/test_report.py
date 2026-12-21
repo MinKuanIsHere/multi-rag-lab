@@ -3,6 +3,7 @@ import re
 from eval.figures import bar_chart
 from eval.references import REFERENCES
 from eval.report import build_report
+from rag_api.models import model_specs
 
 HEADINGS = ["Abstract", "1 Introduction", "2 Methods", "3 Results", "4 Discussion", "5 Limitations",
             "6 Conclusion", "How to cite", "References", "Appendix A"]
@@ -15,7 +16,7 @@ def _row(round_, id_, input_type, method, ranked, score=None, total_ms=1000):
             "error": None}
 
 
-def _report(lang="en"):
+def _report(lang="en", models=None):
     gold = {"g01": {"id": "g01", "input_type": "text", "gold_pages": [2], "question": "q1", "doc_id": "d.pdf",
                     "answer": "42"},
             "g02": {"id": "g02", "input_type": "image", "gold_pages": [5], "question": None, "doc_id": "d.pdf",
@@ -26,7 +27,7 @@ def _report(lang="en"):
     results += [_row(2, "g01", "text", "text", [2, 1], score=0.0, total_ms=3000),
                 _row(2, "g02", "image", "text", [1, 5], total_ms=3000)]
     return build_report(results, gold, ingest_ms={"d.pdf": 5000}, textless={"d.pdf": (10, 15)}, lang=lang,
-                        run_date="2026-12-21")
+                        run_date="2026-12-21", models=models if models is not None else model_specs({}))
 
 
 def _text(html):
@@ -65,6 +66,12 @@ def test_models_table():
     assert table.count("H100 with vLLM") == 3 and table.count("OpenRouter API") == 1
     for word in ("Alibaba", "BAAI", "MongoDB"):
         assert word not in html
+
+
+def test_models_table_follows_env():
+    html = _report(models=model_specs({"GEN_MODEL": "openai/other-gen"}))
+    table = re.search(r"Table 3\.</b>.*?</table>", html, re.S).group(0)
+    assert "other-gen" in table and "Qwen4" not in table
 
 
 def test_rrf_finding_uses_data():

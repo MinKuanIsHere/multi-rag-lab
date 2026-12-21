@@ -1,8 +1,15 @@
+x-models: &models  # defaults keep an older env file (without these) working
+  GEN_MODEL: ${GEN_MODEL:-openai/Qwen4-35B-A3B}
+  JUDGE_MODEL: ${JUDGE_MODEL:-openai/gpt-oss-120b}
+  TEXT_EMBED_MODEL: ${TEXT_EMBED_MODEL:-openai/bge-m3}
+  IMG_EMBED_MODEL: ${IMG_EMBED_MODEL:-openrouter/mongodb/voyage-multimodal-3.5}
+
 services:
   rag-api:
     build: .
     image: multi-rag-lab:dev
     env_file: .env
+    environment: *models
     volumes:
       - ./:/app
     ports:
@@ -13,6 +20,7 @@ services:
   mcp:
     image: multi-rag-lab:dev  # same image as rag-api; built by that service
     env_file: .env
+    environment: *models
     volumes:
       - ./:/app
     command: ["python", "-m", "rag_api.mcp_server"]
@@ -25,6 +33,7 @@ services:
     image: ghcr.io/berriai/litellm:main-stable
     env_file: .env
     environment:
+      <<: *models
       DATABASE_URL: postgresql://litellm:litellm@postgres:5432/litellm
       STORE_MODEL_IN_DB: "False"
     volumes:

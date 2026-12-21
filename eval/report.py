@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, median
 
+from rag_api.models import ModelSpec, model_specs
+
 from . import figures
 from .references import BIBTEX, REFERENCES
 
@@ -28,10 +30,6 @@ SETTINGS = [
     ("Page limit per PDF", "60"), ("Vector index", "FAISS IndexFlatIP, cosine on L2-normalised vectors"),
     ("Client machine", "WSL2, 16 CPU cores, 7.6 GB RAM, no GPU"),
 ]
-MODELS = [("Qwen4-35B-A3B", "generation (all three methods), image captions", "H100 with vLLM"),
-          ("gpt-oss-120b", "judge (answer extraction)", "H100 with vLLM"),
-          ("bge-m3", "text embedding (1024-d)", "H100 with vLLM"),
-          ("voyage-multimodal-3.5", "image and text+image embedding (1024-d)", "OpenRouter API")]
 
 T = {
     "en": {
@@ -251,8 +249,10 @@ def _accuracy(first: list[dict], gold: dict) -> dict:
 
 
 def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str, int],
-                 textless: dict[str, tuple[int, int]] | None = None, lang: str = "en", run_date: str = "") -> str:
+                 textless: dict[str, tuple[int, int]] | None = None, lang: str = "en", run_date: str = "",
+                 models: list[ModelSpec] | None = None) -> str:
     t, d = T[lang], _Doc()
+    models = models if models is not None else model_specs()
     textless = textless or {}
     first = [r for r in results if r["round"] == 1]
     rounds = len({r["round"] for r in results})
@@ -280,7 +280,7 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
                           " / ".join(map(str, counts))])
     data_table = d.table(t["data_caption"], [t["doc"], t["pages"], t["textless"], t["questions"]], data_rows)
     models_table = d.table(d.fill(t["models_caption"]), [t["model"], t["role"], t["access"]],
-                           [list(row) for row in MODELS])
+                           [[html.escape(s.display), s.role, s.access] for s in models])
     settings_table = d.table(t["settings_caption"], [t["setting"], t["value"]], [list(r) for r in SETTINGS])
     acc_table = d.table(t["acc_caption"], ["method", "input", "Hit@1", "Hit@3", "Hit@5", "MRR", t["answer_score"], "n"],
                         [[m, x, *(_f(h) for h in a["hit"]), _f(a["mrr"]), _f(a["score"]), str(a["n"])]
