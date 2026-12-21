@@ -1,0 +1,21 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+READMES = ("README.md", "README.zh-TW.md")
+
+
+def test_readmes_show_the_three_diagrams():
+    for name in READMES:
+        text = (ROOT / name).read_text()
+        for fig in ("system", "methods", "ingest"):
+            assert f"docs/figures/{fig}.svg" in text, (name, fig)
+        assert "```mermaid" not in text, name
+    for fig in ("system", "methods", "ingest"):
+        assert (ROOT / "docs" / "figures" / f"{fig}.svg").stat().st_size > 1000
+
+
+def test_readmes_explain_model_config_and_page_limit():
+    for name in READMES:
+        text = (ROOT / name).read_text()
+        for word in ("GEN_MODEL", "IMG_EMBED_MODEL", "Page 5", "PDF page 4"):
+            assert word in text, (name, word)

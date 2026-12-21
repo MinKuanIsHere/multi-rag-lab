@@ -4,7 +4,7 @@
 
 一個自建的網頁 agent 平台：上傳 PDF / HTML / URL，輸入文字、圖片或兩者的問題，**同時用文字 RAG、圖片 RAG、混合 RAG 三種方法回答**，即時串流每一步的工具與耗時，並用公開資料集的小型評測量化三者的差異。
 
-> 版本：v0.1（2026-12-21）。程式已實作，見[快速開始](#快速開始)；實作計畫在 [docs/superpowers/plans/](docs/superpowers/plans/2026-12-21-multi-rag-lab.md)。
+> 版本：v0.3：模型改由 env 設定、三張共用圖、含實例的 overview 頁、淺色與深色主題。見[快速開始](#快速開始)；設計與實作計畫在 [docs/superpowers/](docs/superpowers/)。
 > 技術決策見 §8。
 
 ## 目錄
@@ -90,37 +90,7 @@
 
 ### 2.1 架構圖
 
-```mermaid
-flowchart LR
-  subgraph Client
-    UI[Web UI<br/>左: case 清單 / 中: 三欄]
-    EVAL[eval.py<br/>評測腳本]
-    HERMES[Hermes Desktop<br/>加分項]
-  end
-
-  subgraph rag-api["rag-api（容器）"]
-    HTTP[HTTP + SSE API]
-    MCP[MCP server]
-    CORE[RAG core<br/>ingest / 3 pipelines]
-    DB[(SQLite<br/>cases/turns/results)]
-    FS[(data/cases/&lt;id&gt;/<br/>檔案・頁面PNG・索引)]
-  end
-
-  LLM[LiteLLM proxy + Postgres<br/>UI: token / latency / calls]
-  API[LLM API（OpenAI 相容）<br/>bge-m3・Qwen4 生成・gpt-oss judge]
-  IMGEMB[OpenRouter<br/>voyage-multimodal-3.5]
-
-  UI -- HTTP/SSE --> HTTP
-  EVAL -- HTTP/SSE --> HTTP
-  HERMES -- MCP --> MCP
-  HTTP --> CORE
-  MCP --> CORE
-  CORE --> DB
-  CORE --> FS
-  CORE -- 所有模型呼叫<br/>帶 method/stage/case 標籤 --> LLM
-  LLM --> API
-  LLM --> IMGEMB
-```
+![系統架構：用戶端、rag_api 套件、儲存、LiteLLM proxy 與模型端點](docs/figures/system.svg)
 
 ### 2.2 元件與職責
 
@@ -154,20 +124,15 @@ services:
 
 ### 3.1 Ingest（上傳時執行一次，三種 method 共用產物）
 
-```
-PDF ──┬─ PixelRAG render_pdf（poppler, 200 DPI）── 每頁 1 張 PNG ── 圖片 embedding ──▶ 頁面圖片索引（FAISS）
-      └─ poppler pdftotext（逐頁）── 切 chunk（記頁碼）── bge-m3 ──────────────▶ 文字索引（FAISS）
-
-HTML/URL（僅 demo，不評測）
-      ├─ PixelRAG pixelshot（Chromium）── 縱向長條 tiles ── 圖片 embedding ──▶ 頁面圖片索引
-      └─ pixelshot --extract-text（整頁 innerText）── 切 chunk ── bge-m3 ──▶ 文字索引
-```
+![Ingest 流程：PDF 與 HTML/URL 轉成頁面圖片與頁面文字，再切 chunk，建立兩個 per-case 索引](docs/figures/ingest.svg)
 - PDF：一頁 = 一個檢索單位（PixelRAG 對 PDF 不再切塊），與 MMLongBench 的 `evidence_pages` 對齊。
 - PDF 文字由 poppler 的 `pdftotext` 抽取（PixelRAG 不抽 PDF 文字；poppler 已是它的依賴，不新增套件）。
 - HTML/URL：單位是 tile（縱向長條），文字只有整頁一份、無法對應到 tile，因此 text 欄的命中只顯示「網頁」，**不納入評測**。pixelshot 以無 sandbox 的 Chromium 執行，只開啟可信任的網址。
 - 每個子步驟都是一個 Step，記錄耗時與 token，串流到前端。
 
 ### 3.2 Query（每個 turn × 每個 method）
+
+![三種方法在各步驟的差異，以及每一步使用的模型](docs/figures/methods.svg)
 
 | 步驟 | text | image | mix |
 |---|---|---|---|
@@ -201,7 +166,8 @@ HTML/URL（僅 demo，不評測）
 
 ```
 cases   (id, title, source: ui|eval, created_at)
-files   (id, case_id, name, kind: pdf|html|url, origin, pages, ingest_ms, created_at)
+files   (id, case_id, name, kind: pdf|html|url, origin, size_bytes, pages, ingest_ms,
+         status: ingesting|ready|failed, progress, error, created_at)
 pages   (case_id, file_id, page_no, png_path, text)
 turns   (id, case_id, idx, query_text, query_image_path, created_at)
 results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, tokens_out, total_ms, error)
@@ -213,7 +179,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ## 5. 前端顯示設計
 
-### 5.1 版面（深色、仿 Open WebUI）
+### 5.1 版面（仿 Open WebUI，淺色或深色）
 
 ```
 ┌─ 左（可收合）────────┬──────────────── 中間 ─────────────────┬─ 右（可收合）────────┐
@@ -236,18 +202,19 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 | 區域 | 行為 |
 |---|---|
-| 左側欄 | 可收合。「multi-rag-lab」（顯示本 README 與架構圖）、「Report」（學術格式報告，英文／繁中切換）、「+ New chat」，以及 **History**：所有對話新到舊，評測 case 帶 `eval` 標記。 |
+| 左側欄 | 可收合。「multi-rag-lab」（**overview 頁**：目的、重點、三張圖、模型、結果圖表、實例、發現與限制、使用方式）、「Report」（學術格式報告，英文／繁中切換）、「+ New chat」，以及 **History**：所有對話新到舊，評測 case 帶 `eval` 標記。◐／☀ 按鈕切換淺色與深色。 |
+| 主題 | 預設跟隨系統設定，按下切換鈕後記住選擇（`localStorage`）。圖表、架構圖與報告在兩種主題下都放在白色卡片上。 |
 | 對話畫面 | 每個問題顯示時間戳、問題與查詢圖片；三欄固定順序 text / image / mix，各有步驟（工具名 + 耗時，執行中顯示 `…`）、命中頁縮圖（點開放大）、以 markdown 呈現的答案（經 DOMPurify 過濾）、token 與總耗時。追問接在下方。 |
 | 評測 case | 另顯示 **Ground truth**（正確頁、標準答案），每欄「✓ gold at rank N」或「× gold not in top 5」、正確頁縮圖加綠框、答案分數與評分模型抽出的答案。只顯示第 1 輪。 |
 | 輸入框 | 只接受文字及／或圖片（只放圖片 = 以圖搜圖）。 |
 | 右側欄 | 可收合，只在對話畫面出現：本對話的檔案，顯示大小、頁數、處理時間，解析中顯示即時進度（rendering → text i/N → indexing i/N）；可按鈕或拖曳上傳 PDF/HTML、加入 URL；失敗的檔案會留著並顯示錯誤，直到手動刪除。 |
 | 新對話標題 | 第一個問題；若先上傳檔案，則為檔名。 |
 
-技術：純 HTML + JS + SSE，無建置步驟；marked、DOMPurify、mermaid 放在 `web/vendor/`。
+技術：純 HTML + JS + SSE，無建置步驟；marked、DOMPurify 放在 `web/vendor/`。
 
 ### 5.3 唯讀展示版（GitHub Pages）
 
-- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 7 MB）：同一套介面的靜態模式，內含本 README、中英兩份報告與 3 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI。
+- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 4 MB）：同一套介面的靜態模式，內含 overview 頁、中英兩份報告與 3 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI。
 - 對話、上傳、URL、New chat 皆停用，上方橫幅寫明「Read-only showcase — live chat runs locally」。點開 case 會依原時間重播（可按「Show all」直接顯示全部）。
 - 不包含自己開的對話。評測縮圖來自 MMLongBench（CC BY-NC 4.0），橫幅註明出處。
 
@@ -281,7 +248,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ### 6.4 報告 `report.html`
 
-輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 5–7、Figure 2–7，皆為內嵌 SVG）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
+輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 5–7、Figure 4–9，皆為內嵌 SVG；Figure 1–3 為三張架構圖）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
 
 ---
 
@@ -320,14 +287,14 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | 項目 | 狀態 | 選項 / 提案 |
 |---|---|---|
 | 圖片 embedding | **定案** | **OpenRouter `mongodb/voyage-multimodal-3.5`**（1024 維，$0.12/M tok）。請求格式：`input` 每項為 `{"content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}]}`（文字＋圖查詢時在同一個 `content` 加 `{"type":"text",...}`，實作時驗證）。2026-12-21 探測：紅／藍方塊圖各自較接近對應顏色的文字（cos 0.419 vs 0.242），確認真的讀圖；裸 `image_url` 與 Voyage 原生 `image_base64` 格式皆回 400。備選：`cohere/embed-v4`、`google/gemini-embedding-2`；免費的 `nvidia/nemotron-3.5-embed-1b:free` 探測時服務降級無法呼叫，不採用。**本機 PixelRAG 不可行（2026-12-21 實測）**：`Qwen3-VL-Embedding-2B` bf16 在 i5-13500H CPU 上峰值 4.5GB RAM、**約 310 秒/頁**（CPU 無 bf16 硬體加速）；float32 會較快但需約 9GB RAM，超過 WSL 的 7.6GB。LLM API 上**沒有可用的圖片 embedding**：`jina-embeddings-v4-vllm-code`、`embeddinggemma-2`、`embeddinggemma-300m` 對結構化圖片輸入回 400；送 data-URL 字串雖回 200，但 token 數（147～153）與純文字模型 `embeddinggemma-300m` 相同，代表是把 base64 當文字嵌入。`Qwen3-VL-Embedding-2B` 不在模型清單中。不自行微調（無 GPU，且會污染評測）。 |
-| 生成模型（VLM） | **定案** | `Qwen4-35B-A3B`（三欄共用）。實作時確認可關閉推理模式（影響延遲與 token 公平性）。 |
+| 生成模型（VLM） | **定案** | `Qwen4-35B-A3B`（預設，見[選擇模型](#選擇模型)；三欄共用）。實作時確認可關閉推理模式（影響延遲與 token 公平性）。 |
 | Judge 模型 | **定案** | `gpt-oss-120b`（與生成模型不同家族） |
 | 文字 embedding | **定案** | `bge-m3`（1024 維） |
 | PDF 渲染 | **定案** | PixelRAG `render_pdf`（poppler, 200 DPI, 1 頁 1 圖） |
 | PDF 抽字 | **定案** | poppler `pdftotext` 逐頁 |
 | HTML/URL | **定案** | PixelRAG `pixelshot`（Chromium）；僅 demo，不評測 |
 | 向量儲存 | **定案** | FAISS（與 PixelRAG 相同函式庫）。每個 case 向量數 <100，用 `IndexFlatIP`（精確搜尋）；不用 PixelRAG 預設的 IVF——IVF 為百萬級資料設計，小資料下可能漏找。 |
-| 前端技術 | **定案** | 純 HTML + JS + SSE，無建置步驟；同一份 HTML 也用來輸出靜態 demo（§5.3） |
+| 前端技術 | **定案** | 純 HTML + JS + SSE，無建置步驟；同一份 HTML 也用來輸出靜態 demo（§5.3）。以 CSS 變數支援淺色與深色主題，method 顏色在兩種主題各有驗證過的色階。 |
 | 後端 | **定案** | Python 3.12 + FastAPI；MCP 用官方 Python SDK 2.x（`MCPServer`）；PixelRAG 釘在 GitHub commit `3991036`（PyPI 0.4.0 沒有 `pixelshot --extract-text`） |
 | 頁面圖片 | **定案** | `render_pdf` 輸出 JPEG（非 PNG），縮圖與展示版都用 JPEG |
 | 上限 | **定案** | 單一 PDF 最多 60 頁（超過回 413）；查詢圖片最多 25MP；每次檢索取 5 頁（算 Hit@5/MRR），生成只用前 3 頁 |
@@ -349,7 +316,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 4. 串流：每一步顯示工具名與耗時（進行中有狀態），答案逐字出現；一欄失敗不影響其他欄。
 5. 答案附 top-k 命中頁截圖縮圖（可放大）＋文字說明；同一 case 可追問，每題獨立檢索。
 6. 左側 case 清單 ≥3 筆，重新整理頁面或重啟服務後仍在，點擊可完整回看（重播，不重跑模型）。
-7. 左右兩側欄皆可收合；左側提供專案頁（README 與架構圖）、報告與對話紀錄。
+7. 左右兩側欄皆可收合；左側提供 overview 頁、報告與對話紀錄。
 8. 右側欄列出本對話的檔案（大小、頁數、處理時間、即時進度）；上傳立即回應，解析在背景進行。
 9. 每個問題顯示時間戳；答案以過濾過的 markdown 呈現。
 10. 評測 case 顯示 ground truth、各方法正確頁排名與答案分數；自己開的對話不顯示。
@@ -383,6 +350,8 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | 混合 RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.28 | 5.0 秒 | 2778 |
 
 **發現：單純的 RRF 會輸在沒有文字層的頁面。** 那份簡報 15 頁中有 10 頁沒有文字層，3 題文字＋圖片題的正確頁都在其中。這些頁面不會進入文字排名，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數，而兩份排名都有的頁面得到兩項而排在前面：圖片 RAG 把正確頁排第 1，混合 RAG 卻把它擠出前 5 名。文字 RAG 仍是最便宜、最快的。每種輸入類型只有 3～4 題，這些是觀察，不具統計顯著性。
+
+**限制：題目中的頁碼不會幫助檢索。** g01 問的是「Page 5」，但證據在 PDF page 4：這份手冊的印刷頁碼與 PDF 頁序不同。向量不含頁碼，所以題目裡的「page N」不會引導檢索（文字 RAG 把正確頁排第 3，圖片與混合 RAG 的前 5 名都沒有它）。每個檢索結果都存有並顯示頁面 metadata（檔案、頁碼）；依頁碼檢索不在這版範圍內。overview 頁與報告會從資料計算這項結果。
 
 ---
 
@@ -437,7 +406,8 @@ docker compose run --rm --no-deps rag-api python -m eval.report           # -> d
 **展示版（GitHub Pages）**：
 
 ```bash
-docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html（單一檔案，約 7 MB）
+docker compose run --rm --no-deps rag-api python -m eval.figures         # -> docs/figures/*.svg（架構圖；模型名稱取自 env）
+docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html（單一檔案，約 4 MB）
 ```
 
 commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a branch → `main`、資料夾 `/docs`。
@@ -457,7 +427,7 @@ commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a
 1. **文字問題（約 1 分鐘）**：按「+ New chat」→ 把 PixelRAG 論文 PDF 拖到右側欄（看 rendering → text → indexing 進度，完成後顯示大小、頁數與耗時）→ 問「PixelRAG 的架構圖在哪裡？描述它的流程」。三欄同時串流步驟與耗時，比較各欄命中的頁面縮圖，點開縮圖放大。
 2. **以圖搜圖（約 1 分鐘）**：同一個對話，不輸入文字，只附上架構圖截圖送出。說明文字 RAG 需要先 `caption`（把圖轉成文字）才能檢索，對照圖片 RAG 直接以圖找頁。
 3. **文字＋圖片（約 40 秒）**：附同一張圖並問「這張圖中的 embedding 步驟用什麼模型？」，看混合 RAG 的 RRF 融合結果。
-4. **收尾（約 20 秒）**：打開一個 `eval` case 展示 ground truth 與排名，再到 Report 頁（Figure 2–7），最後切到 LiteLLM UI 用 tag `method:image` 篩選，展示 token 與延遲。
+4. **收尾（約 20 秒）**：打開「multi-rag-lab」overview 頁（架構圖、重點、實例；點其中一個「Open this case」展示 ground truth 與排名），按 ◐ 切換主題，再到 Report 頁，最後切到 LiteLLM UI 用 tag `method:image` 篩選，展示 token 與延遲。
 
 ---
 
@@ -472,7 +442,27 @@ commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a
 | `OPENROUTER_API_KEY` | OpenRouter API key（圖片 embedding） |
 | `LITELLM_MASTER_KEY` | LiteLLM proxy 的管理 key，任意 `sk-` 開頭的長隨機字串 |
 
-`.env` 已在 `.gitignore` 中，不會被 commit。若 LiteLLM 無法轉送 OpenRouter 的多模態 embedding，可加 `IMG_EMBED_DIRECT=1` 讓 rag-api 直接呼叫 OpenRouter（該呼叫就不會出現在 LiteLLM UI）。
+`.env` 已在 `.gitignore` 中，不會被 commit。若 LiteLLM 無法轉送 OpenRouter 的多模態 embedding，可加 `IMG_EMBED_DIRECT=1` 讓 rag-api 直接呼叫 OpenRouter（該呼叫就不會出現在 LiteLLM UI）。`RAG_API_PORT` 可改平台的主機埠。
+
+### 選擇模型
+
+四個模型都是 LiteLLM 的模型字串，寫在 `.env`（皆可省略，以下為預設值）：
+
+| 變數 | 預設 | 用途 |
+|---|---|---|
+| `GEN_MODEL` | `openai/Qwen4-35B-A3B` | 三種方法的生成、查詢圖片的 caption（必須能讀圖） |
+| `JUDGE_MODEL` | `openai/gpt-oss-120b` | 評測時抽出答案 |
+| `TEXT_EMBED_MODEL` | `openai/bge-m3` | 文字 embedding |
+| `IMG_EMBED_MODEL` | `openrouter/mongodb/voyage-multimodal-3.5` | 圖片與文字＋圖片 embedding |
+
+`openai/<name>` 是 `LLM_API_BASE` 上的模型；`openrouter/<vendor>/<name>` 是 OpenRouter 上的模型。平台、報告、overview 頁與方法圖顯示時會去掉這個前綴。修改後重啟，並重建相依的產出：
+
+```bash
+docker compose up -d --force-recreate litellm rag-api mcp
+docker compose run --rm rag-api python -m rag_api.smoke     # 確認每個模型都能回應
+```
+
+換 embedding 模型後，既有索引就失效了：請重新上傳檔案（或刪掉對話重建）。比較結果前，重跑評測與 `python -m eval.figures`。
 
 ## 資料出處與授權
 

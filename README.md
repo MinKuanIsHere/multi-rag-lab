@@ -4,7 +4,7 @@
 
 A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an HTML file or a URL, then ask with text, an image, or both. **Text RAG, image RAG and mixed RAG answer side by side**, streaming every step with its tool and timing. A small evaluation on a public dataset measures how the three differ.
 
-> v0.1 (2026-12-21). See [Quick start](#quick-start). The implementation plan is in [docs/superpowers/plans/](docs/superpowers/plans/2026-12-21-multi-rag-lab.md).
+> v0.3: models set through env, shared diagrams, an overview page with worked examples, light and dark themes. See [Quick start](#quick-start). Designs and implementation plans are in [docs/superpowers/](docs/superpowers/).
 
 ## Contents
 
@@ -88,37 +88,7 @@ A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an 
 
 ### 2.1 Diagram
 
-```mermaid
-flowchart LR
-  subgraph Clients
-    UI[Web UI<br/>left: cases / centre: 3 columns]
-    EVAL[eval scripts]
-    HERMES[Hermes Desktop<br/>bonus]
-  end
-
-  subgraph core["rag-api + mcp (one image, two containers)"]
-    HTTP[HTTP + SSE API :8000]
-    MCP[MCP server :8001]
-    CORE[RAG core<br/>ingest / 3 pipelines]
-    DB[(SQLite<br/>cases / turns / events)]
-    FS[(data/cases/&lt;id&gt;/<br/>files, page images, indices)]
-  end
-
-  LLM[LiteLLM proxy + Postgres :4000<br/>UI: tokens / latency / calls]
-  API[LLM API, OpenAI-compatible<br/>bge-m3, Qwen4 generation, gpt-oss judge]
-  IMGEMB[OpenRouter<br/>voyage-multimodal-3.5]
-
-  UI -- HTTP/SSE --> HTTP
-  EVAL -- HTTP/SSE --> HTTP
-  HERMES -- MCP --> MCP
-  HTTP --> CORE
-  MCP --> CORE
-  CORE --> DB
-  CORE --> FS
-  CORE -- every model call<br/>tagged method/stage/case --> LLM
-  LLM --> API
-  LLM --> IMGEMB
-```
+![System architecture: clients, the rag_api package, storage, the LiteLLM proxy and the model endpoints](docs/figures/system.svg)
 
 ### 2.2 Components
 
@@ -154,20 +124,16 @@ services:
 
 ### 3.1 Ingest (once per upload, shared by all three methods)
 
-```
-PDF ──┬─ PixelRAG render_pdf (poppler, 200 DPI) ── one image per page ── image embedding ──▶ page-image index (FAISS)
-      └─ poppler pdftotext (per page) ── chunks (with page number) ── bge-m3 ─────────────▶ text index (FAISS)
+![Ingest pipeline: PDF and HTML/URL to page images and page text, then chunks, then the two per-case indices](docs/figures/ingest.svg)
 
-HTML/URL (demo only, not evaluated)
-      ├─ PixelRAG pixelshot (Chromium) ── vertical tiles ── image embedding ──▶ page-image index
-      └─ pixelshot --extract-text (whole-page innerText) ── chunks ── bge-m3 ──▶ text index
-```
 - PDF: one page = one retrieval unit (PixelRAG does not split PDF pages), matching MMLongBench `evidence_pages`.
 - PDF text comes from poppler `pdftotext` (PixelRAG does not extract PDF text; poppler is already its dependency).
 - HTML/URL: the unit is a tile and the text is one block for the whole page, so text hits cannot be mapped to tiles. **Not evaluated.**
 - Every sub-step is a Step with timing and tokens, streamed to the UI.
 
 ### 3.2 Query (each turn × each method)
+
+![How the three methods differ at each step, and which model does it](docs/figures/methods.svg)
 
 | Step | text | image | mix |
 |---|---|---|---|
@@ -201,7 +167,8 @@ One SSE stream per turn; events of the three methods interleave and each carries
 
 ```
 cases   (id, title, source: ui|eval|mcp, created_at)
-files   (id, case_id, name, kind: pdf|html|url, origin, pages, ingest_ms, created_at)
+files   (id, case_id, name, kind: pdf|html|url, origin, size_bytes, pages, ingest_ms,
+         status: ingesting|ready|failed, progress, error, created_at)
 pages   (id, case_id, file_id, page_no, image_path, text)
 chunks  (id, case_id, page_id, text)
 turns   (id, case_id, idx, query_text, query_image_path, created_at)
@@ -215,7 +182,7 @@ results (turn_id, method, answer, retrieved_pages_json, tokens_in, tokens_out, t
 
 ## 5. Frontend
 
-### 5.1 Layout (dark, Open WebUI-like)
+### 5.1 Layout (Open WebUI-like, light or dark)
 
 ```
 ┌─ left (collapsible) ─┬──────────────── centre ─────────────────┬─ right (collapsible) ─┐
@@ -236,18 +203,19 @@ results (turn_id, method, answer, retrieved_pages_json, tokens_in, tokens_out, t
 
 | Area | Behaviour |
 |---|---|
-| Left sidebar | Collapsible. "multi-rag-lab" (this README, rendered, with the diagram), "Report" (the academic report, English or Traditional Chinese), "+ New chat", then **History**: every session newest first; the evaluation cases carry an `eval` tag. |
+| Left sidebar | Collapsible. "multi-rag-lab" (the **overview page**: purpose, highlights, the three diagrams, models, result charts, worked examples, findings and limitations, how to use the page), "Report" (the academic report, English or Traditional Chinese), "+ New chat", then **History**: every session newest first; the evaluation cases carry an `eval` tag. The ◐/☀ button switches between light and dark. |
+| Theme | Follows the system setting until you click the toggle; the choice is remembered (`localStorage`). Diagrams, charts and the report stay on a white card in both themes. |
 | Session view | Per question: timestamp, question, query image; three columns in fixed order text / image / mix, each with steps (tool + time, `…` while running), page thumbnails (click to enlarge), the answer rendered as markdown (sanitised with DOMPurify), tokens and total time. Follow-ups append below. |
 | Evaluation cases | Also show a **Ground truth** box (gold pages, reference answer), per column "✓ gold at rank N" or "× gold not in top 5", a green border on the gold thumbnail, and the answer score with the judge-extracted answer. Only round 1 is shown. |
 | Composer | Text and/or an image only (an image alone = search by image). |
 | Right sidebar | Collapsible, sessions only: the session's files with size, pages, ingest time, and live progress while ingesting (rendering → text i/N → indexing i/N); upload PDF/HTML by button or drag-and-drop, or add a URL; failed files stay listed with their error until deleted. |
 | New session title | The first question, or the first file name if a file comes first. |
 
-Plain HTML + JS + SSE, no build step; marked, DOMPurify and mermaid are vendored in `web/vendor/`.
+Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/vendor/`.
 
 ### 5.3 Read-only showcase (GitHub Pages)
 
-- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~7 MB): the same app in static mode with this README, both reports and the three evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs.
+- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~4 MB): the same app in static mode with the overview page, both reports and the three evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs.
 - Chat, upload, URL and New chat are disabled and a banner says "Read-only showcase — live chat runs locally". Opening a case replays it with the recorded timing ("Show all" skips ahead).
 - Live sessions are not included. Evaluation thumbnails come from MMLongBench (CC BY-NC 4.0); the banner credits the source.
 
@@ -281,7 +249,7 @@ Plain HTML + JS + SSE, no build step; marked, DOMPurify and mermaid are vendored
 
 ### 6.4 Report
 
-`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 5–7, Figures 2–7 as inline SVG); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
+`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 5–7, Figures 4–9 as inline SVG; Figures 1–3 are the three diagrams); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
 
 ---
 
@@ -320,14 +288,14 @@ Plain HTML + JS + SSE, no build step; marked, DOMPurify and mermaid are vendored
 | Item | Decision |
 |---|---|
 | Image embedding | **OpenRouter `mongodb/voyage-multimodal-3.5`** (1024-d). Each `input` item is `{"content":[{"type":"image_url",...},{"type":"text",...}]}`. Probed 2026-12-21: red/blue squares land closer to the matching colour words, so the image is really read; bare `image_url` and Voyage's native `image_base64` return 400. Alternatives: `cohere/embed-v4`, `google/gemini-embedding-2`. **Local PixelRAG embedding is not feasible on this machine** (measured): `Qwen3-VL-Embedding-2B` in bf16 on an i5-13500H CPU peaks at 4.5 GB RAM and takes **~310 s per page** (no bf16 hardware); float32 needs ~9 GB, more than WSL's 7.6 GB. The LLM API has no image embedding model (its embedding models embed the base64 string as text). No fine-tuning (no GPU, and it would contaminate the evaluation). |
-| Generation (VLM) | `Qwen4-35B-A3B` for all three columns, thinking off (`enable_thinking: false`); verified to read images. |
+| Generation (VLM) | `Qwen4-35B-A3B` (default; see [Choosing models](#choosing-models)) for all three columns, thinking off (`enable_thinking: false`); verified to read images. |
 | Judge | `gpt-oss-120b` (different family from the generator). |
 | Text embedding | `bge-m3` (1024-d). |
 | PDF rendering | PixelRAG `render_pdf` (poppler, 200 DPI, one JPEG per page). |
 | PDF text | poppler `pdftotext`, per page. |
 | HTML/URL | PixelRAG `pixelshot` (Chromium); demo only. |
 | Vector store | FAISS (same library as PixelRAG), `IndexFlatIP` (exact). PixelRAG's default IVF index is built for millions of vectors and can miss results on <100. |
-| Frontend | Plain HTML + JS + SSE, no build step; vendored marked 18.4.2, DOMPurify 3.5.2, mermaid 13.0.0; the same page in static mode is the showcase. Method colours: validated categorical slots blue / orange / aqua (the earlier green/orange pair failed colour-blind separation). |
+| Frontend | Plain HTML + JS + SSE, no build step; vendored marked 18.4.2 and DOMPurify 3.5.2; the same page in static mode is the showcase. Light and dark themes through CSS variables. Method colours: validated categorical slots blue / orange / aqua, with separate light and dark steps (the earlier green/orange pair failed colour-blind separation). |
 | Backend | Python 3.12 + FastAPI; MCP with the official Python SDK 2.x (`MCPServer`); PixelRAG pinned to GitHub commit `3991036` (the 0.4.0 wheel lacks `pixelshot --extract-text`). |
 | Limits | ≤ 60 pages per PDF (413 above); query images ≤ 25 MP; 5 pages retrieved (for Hit@5/MRR), 3 sent to the generator. |
 
@@ -349,7 +317,7 @@ Plain HTML + JS + SSE, no build step; marked, DOMPurify and mermaid are vendored
 4. Streaming: every step shows its tool and time (with a running state); the answer streams token by token; one failing column does not affect the others.
 5. Answers show top-k page thumbnails (click to enlarge) plus text; follow-ups are allowed and retrieved independently.
 6. The case list holds at least 3 cases and survives a page reload or service restart; clicking one replays it fully (no model calls).
-7. Both sidebars collapse; the left one offers the project page (README with diagram), the report and the session history.
+7. Both sidebars collapse; the left one offers the overview page, the report and the session history.
 8. The right sidebar lists the session's files with size, pages, ingest time and live progress; uploads return immediately and ingest in the background.
 9. Every question shows a timestamp; answers render as sanitised markdown.
 10. Evaluation cases show ground truth, per-method gold rank and answer score; live sessions do not.
@@ -383,6 +351,8 @@ From `data/eval/results.jsonl` (2026-12-21; accuracy from round 1, latency media
 | Mixed RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.28 | 5.0 s | 2778 |
 
 **Finding — plain RRF loses on text-less pages.** In the slide deck, 10 of 15 pages have no text layer, and the gold pages of all three text+image questions are among them. Those pages never enter the text ranking, so under RRF a page found only by the image ranking gets one term while pages found by both get two and outrank it: image RAG ranked the gold page first, mixed RAG dropped it out of the top 5. Text RAG stayed the cheapest and fastest. With 3–4 questions per input type these are observations, not significant results.
+
+**Limitation — page numbers in questions do not help retrieval.** Question g01 asks about "Page 5", but the evidence is PDF page 4: the brochure's printed page numbers differ from PDF page order. Vectors carry no page numbers, so a "page N" in a question does not guide retrieval (text RAG ranked the gold page 3rd; image and mixed RAG did not have it in their top 5). Page metadata (file, page number) is stored and shown with every hit; page-aware retrieval is out of scope for this version. The overview page and the report compute this from the data.
 
 ---
 
@@ -437,7 +407,8 @@ Evaluation cases appear in the History tagged `eval`; the report appears in the 
 **Showcase (GitHub Pages)**:
 
 ```bash
-docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html (single file, ~7 MB)
+docker compose run --rm --no-deps rag-api python -m eval.figures         # -> docs/figures/*.svg (diagrams; model names from env)
+docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html (single file, ~4 MB)
 ```
 
 Commit `docs/index.html`, then on GitHub: Settings → Pages → Deploy from a branch → `main`, folder `/docs`.
@@ -457,7 +428,7 @@ About 3 minutes. Run `docker compose up -d` beforehand and check that the smoke 
 1. **Text question (~1 min)**: "+ New chat" → drop the PixelRAG paper PDF on the right sidebar (watch rendering → text → indexing progress, then size, pages and time) → ask "Where is the PixelRAG architecture diagram? Describe its flow." The three columns stream steps and timings; compare the page thumbnails each found, and enlarge one.
 2. **Search by image (~1 min)**: same session, no text, attach a screenshot of the architecture diagram and send. Text RAG first has to `caption` the image into words; image RAG searches with the image itself.
 3. **Text + image (~40 s)**: attach the same image and ask "Which model does the embedding step in this figure use?"; look at mixed RAG's RRF fusion.
-4. **Wrap-up (~20 s)**: open an `eval` case to show ground truth and ranks, then the Report page (Figures 2–7); finally the LiteLLM UI filtered by tag `method:image` for tokens and latency.
+4. **Wrap-up (~20 s)**: open the "multi-rag-lab" overview page (diagrams, highlights, worked examples; click "Open this case" on one to show ground truth and ranks), flip the ◐ theme toggle, then the Report page; finally the LiteLLM UI filtered by tag `method:image` for tokens and latency.
 
 ---
 
@@ -473,6 +444,26 @@ Copy `env.sample` to `.env` and fill in:
 | `LITELLM_MASTER_KEY` | LiteLLM proxy admin key; any long random string starting with `sk-` |
 
 `.env` is git-ignored. Optional: `IMG_EMBED_DIRECT=1` makes rag-api call OpenRouter directly for image embeddings (those calls then do not appear in the LiteLLM UI); `RAG_API_PORT` changes the platform's host port.
+
+### Choosing models
+
+The four models are LiteLLM model strings, set in `.env` (all optional; these are the defaults):
+
+| Variable | Default | Used for |
+|---|---|---|
+| `GEN_MODEL` | `openai/Qwen4-35B-A3B` | generation in all three methods, image captions (must read images) |
+| `JUDGE_MODEL` | `openai/gpt-oss-120b` | answer extraction in the evaluation |
+| `TEXT_EMBED_MODEL` | `openai/bge-m3` | text embedding |
+| `IMG_EMBED_MODEL` | `openrouter/mongodb/voyage-multimodal-3.5` | image and text+image embedding |
+
+`openai/<name>` is a model served at `LLM_API_BASE`; `openrouter/<vendor>/<name>` is a model on OpenRouter. The app, the report, the overview page and the methods diagram show the name without that prefix. After a change, restart and rebuild what depends on it:
+
+```bash
+docker compose up -d --force-recreate litellm rag-api mcp
+docker compose run --rm rag-api python -m rag_api.smoke     # every model still answers
+```
+
+Changing an embedding model makes existing indices stale: re-upload the files (or delete and recreate the session). Re-run the evaluation and `python -m eval.figures` before comparing results.
 
 ## Data sources and licences
 
