@@ -13,8 +13,9 @@
 ## Global Constraints
 
 - Never write the LLM API provider's name anywhere. Defaults never contain it.
-- Agents never read or print `.env`. New env vars get defaults in `docker-compose.yml` (`${VAR:-default}`) so the user's existing `.env` keeps working; the user adds `LLM_ACCESS_LABEL=H100 with vLLM` themselves.
-- Default model strings: `GEN_MODEL=openai/Qwen4-35B-A3B`, `JUDGE_MODEL=openai/gpt-oss-120b`, `TEXT_EMBED_MODEL=openai/bge-m3`, `IMG_EMBED_MODEL=openrouter/mongodb/voyage-multimodal-3.5`; labels `LLM_ACCESS_LABEL=OpenAI-compatible API`, `IMG_ACCESS_LABEL=OpenRouter API`. Display name = text after the first `/` (`mongodb/voyage-multimodal-3.5` keeps its vendor path: strip only the LiteLLM provider prefix `openai/` or `openrouter/`).
+- Agents never read or print `.env`. New env vars get defaults in `docker-compose.yml` (`${VAR:-default}`) so the user's existing `.env` keeps working.
+- Model access is fixed text, not env: the first three models "H100 with vLLM", the image embedding model "OpenRouter API" (constant `ACCESS` in `rag_api/models.py`).
+- Default model strings: `GEN_MODEL=openai/Qwen4-35B-A3B`, `JUDGE_MODEL=openai/gpt-oss-120b`, `TEXT_EMBED_MODEL=openai/bge-m3`, `IMG_EMBED_MODEL=openrouter/mongodb/voyage-multimodal-3.5`. Display name = text after the first `/` (`mongodb/voyage-multimodal-3.5` keeps its vendor path: strip only the LiteLLM provider prefix `openai/` or `openrouter/`).
 - Diagram and app copy is English; README.zh-TW.md and report.zh-TW.html stay in sync with their English counterparts.
 - Series colours: light `#257de0 / #f47230 / #00b894`, dark `#338ced / #e76624 / #00a888` (validated; text / image / mix).
 - Tests: `docker compose run --rm --no-deps rag-api pytest -q` green after every task. Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -35,17 +36,17 @@
 
 **Interfaces:**
 - `@dataclass ModelSpec(alias: str, role: str, model: str, access: str)` with `display` property (prefix stripped per Global Constraints).
-- `def model_specs(env: Mapping[str, str] = os.environ) -> list[ModelSpec]` — four entries in order gen, judge, text-embed, img-embed; roles: "generation (all three methods), image captions", "judge (answer extraction)", "text embedding", "image and text+image embedding"; access = `LLM_ACCESS_LABEL` for the first three, `IMG_ACCESS_LABEL` for the last.
+- `def model_specs(env: Mapping[str, str] = os.environ) -> list[ModelSpec]` — four entries in order gen, judge, text-embed, img-embed; roles: "generation (all three methods), image captions", "judge (answer extraction)", "text embedding", "image and text+image embedding"; access = `ACCESS["llm"] = "H100 with vLLM"` for the first three, `ACCESS["img"] = "OpenRouter API"` for the last.
 - `report.build_report(..., models: list[ModelSpec] | None = None)`; `None` → `model_specs()`. The models table and the methods diagram (Task 2) use it.
 
 - [ ] **Step 1: Failing tests** `tests/test_models.py`:
-  - `test_defaults` — empty env → displays `Qwen4-35B-A3B`, `gpt-oss-120b`, `bge-m3`, `mongodb/voyage-multimodal-3.5`; accesses `OpenAI-compatible API` ×3, `OpenRouter API`.
-  - `test_env_overrides` — `GEN_MODEL=openai/my-model`, `LLM_ACCESS_LABEL=H100 with vLLM` → gen display `my-model`, access `H100 with vLLM`.
+  - `test_defaults` — empty env → displays `Qwen4-35B-A3B`, `gpt-oss-120b`, `bge-m3`, `mongodb/voyage-multimodal-3.5`; accesses `H100 with vLLM` ×3, `OpenRouter API`.
+  - `test_env_overrides` — `GEN_MODEL=openai/my-model` → gen display `my-model`, access still `H100 with vLLM`.
   - `test_unprefixed_model` (Review Focus 2) — `GEN_MODEL=gpt-oss-120b` → display `gpt-oss-120b`.
-  - In `tests/test_report.py`: `test_models_table` passes `models=model_specs({"LLM_ACCESS_LABEL": "H100 with vLLM"})` and keeps its assertions; new `test_models_table_follows_env` with `GEN_MODEL=openai/other-gen` → table contains `other-gen`.
+  - In `tests/test_report.py`: `test_models_table` passes `models=model_specs({})` and keeps its assertions; new `test_models_table_follows_env` with `GEN_MODEL=openai/other-gen` → table contains `other-gen`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement; `litellm/config.yaml` `model: os.environ/GEN_MODEL` etc.; compose passes the six vars with defaults to `litellm`, `rag-api`, `mcp`; `env.sample` documents them.
 - [ ] **Step 4:** Tests PASS; full suite PASS. Live (Review Focus 1): `docker compose up -d --force-recreate litellm rag-api mcp` with the unchanged `.env`, then `docker compose run --rm rag-api python -m rag_api.smoke` → 4 PASS.
-- [ ] **Step 5:** Commit `feat: models and access labels configurable through env`.
+- [ ] **Step 5:** Commit `feat: models configurable through env`.
 
 ### Task 2: Three shared diagrams
 
@@ -53,7 +54,7 @@
 
 **Interfaces:**
 - `figures.system_svg() -> str`, `figures.methods_svg(models: list[ModelSpec]) -> str`, `figures.ingest_svg() -> str` — standalone light-background SVGs (`role="img"`, `<title>`), English labels, same font stack as charts.
-  - system: Browser (web UI) ⇄ rag-api (HTTP+SSE: cases, files, turns, events) and mcp (MCP tools) → SQLite (cases, files, pages, chunks, turns, events) and per-case FAISS + page images on disk → LiteLLM proxy (+Postgres, tags/tokens/latency) → LLM endpoint (access label) and image-embedding endpoint (access label); evaluation scripts → rag-api.
+  - system: Browser (web UI) ⇄ rag-api (HTTP+SSE: cases, files, turns, events) and mcp (MCP tools) → SQLite (cases, files, pages, chunks, turns, events) and per-case FAISS + page images on disk → LiteLLM proxy (+Postgres, tags/tokens/latency) → LLM endpoint ("H100 with vLLM") and image-embedding endpoint ("OpenRouter API"); evaluation scripts → rag-api.
   - methods: three lanes (Text / Image / Mixed RAG, series colours) × steps caption → embed query → retrieve → generate, each box naming what is embedded/retrieved and the model display name (text-embed for text lane, img-embed for image lane, both + RRF k=60 for mixed; generator for all; caption only when the query has an image).
   - ingest: PDF → PixelRAG render (200 DPI, 1 image/page) and pdftotext per page → chunks 800/100 with page number → bge-m3 text index; page images → multimodal page index; HTML/URL → pixelshot tiles + page text; side note "stored per page: file, page number, image, text".
 - `python -m eval.figures` writes the three files (models from env).
@@ -90,6 +91,6 @@
 
 **Files:** Modify `README.md`, `README.zh-TW.md`; regenerate `docs/figures/*.svg`, `data/eval/report*.html`, `docs/index.html`; create `tests/test_docs.py`.
 
-- [ ] **Step 1: Failing test** `tests/test_docs.py` (Review Focus 5): both READMEs reference `docs/figures/system.svg`, `methods.svg`, `ingest.svg`, the files exist; no ```` ```mermaid ```` in either; both mention `GEN_MODEL` and `LLM_ACCESS_LABEL`; both mention the page-number limitation (`Page 5` and `PDF page 4`).
+- [ ] **Step 1: Failing test** `tests/test_docs.py` (Review Focus 5): both READMEs reference `docs/figures/system.svg`, `methods.svg`, `ingest.svg`, the files exist; no ```` ```mermaid ```` in either; both mention `GEN_MODEL` and `IMG_EMBED_MODEL`; both mention the page-number limitation (`Page 5` and `PDF page 4`).
 - [ ] **Step 2:** FAIL. **Step 3:** Update both READMEs: replace the mermaid diagram with the three images (§2 system, §3 ingest and methods), add "Choosing models" under Configuration (the six vars, examples, restart command), Results gains the page-number limitation, §4 data model lists `size_bytes, status, progress, error`, version line `v0.3`, Quick start mentions `python -m eval.figures`; demo wrap-up mentions the overview page and the theme toggle.
 - [ ] **Step 4:** Regenerate figures, reports, showcase; PASS; full suite; `git grep -il` for the provider name (ignore matches inside base64 in `docs/index.html` after checking context). **Step 5:** Commit `docs: README v0.3 with diagrams, model configuration and limitations`.

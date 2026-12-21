@@ -5,9 +5,10 @@ Date: 2026-12-22. Status: approved by the user in conversation. Extends [2026-12
 ## Decisions
 
 ### Models are configuration, not code
-- `.env` / `env.sample` gain `GEN_MODEL`, `JUDGE_MODEL`, `TEXT_EMBED_MODEL`, `IMG_EMBED_MODEL` (LiteLLM model strings, e.g. `openai/Qwen4-35B-A3B`, `openrouter/mongodb/voyage-multimodal-3.5`) and two display labels `LLM_ACCESS_LABEL` (default `OpenAI-compatible API`; the user sets `H100 with vLLM`) and `IMG_ACCESS_LABEL` (default `OpenRouter API`).
+- `.env` / `env.sample` gain `GEN_MODEL`, `JUDGE_MODEL`, `TEXT_EMBED_MODEL`, `IMG_EMBED_MODEL` (LiteLLM model strings, e.g. `openai/Qwen4-35B-A3B`, `openrouter/mongodb/voyage-multimodal-3.5`).
+- How the models are accessed is **not** configuration: the report text simply describes it — the three LLM-API models run on "H100 with vLLM", the image embedding model is reached through "OpenRouter API" (fixed strings in the report/overview).
 - `litellm/config.yaml` reads them (`os.environ/…`); docker-compose passes defaults so an existing `.env` keeps working.
-- The report, the overview page and the methods diagram show the configured model names (provider prefix removed) and labels. README explains how to change models.
+- The report, the overview page and the methods diagram show the configured model names (provider prefix removed). README explains how to change models.
 
 ### Three diagrams, one source
 - `eval/figures.py` draws three SVGs: **system** (browser UI, rag-api, mcp, SQLite/FAISS, LiteLLM + Postgres, model endpoints, which talks to which), **methods** (how text, image and mixed RAG differ per step, with the model used at each step), **ingest** (PDF and HTML/URL → page images + page text → chunks → indices).
