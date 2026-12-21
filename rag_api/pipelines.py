@@ -7,6 +7,8 @@ from pathlib import Path
 
 from . import config, index
 from .gateway import Usage, image_data_url
+from .pagerefs import page_refs, referenced_pages
+from .rerank import build_messages, parse_ranking
 from .store import Store
 
 METHODS = ("text", "image", "mix")
@@ -18,7 +20,8 @@ SYSTEM_PROMPT = (
     'If the pages do not contain the answer, say "Not found in the document." Answer in the language of the question.'
 )
 CAPTION_PROMPT = "Describe this image in one or two sentences for search. Output only the description."
-IMAGE_ONLY_QUESTION = "Find the pages that match the query image and describe what they show."
+IMAGE_ONLY_QUESTION = ("Which page of the document shows this image? Give the page number first, then describe "
+                       "briefly what the page shows.")
 
 
 @dataclass
@@ -55,8 +58,8 @@ def fuse(text_rank: list[int], image_rank: list[int], textless: set[int], k: int
     return sorted(scores, key=lambda p: (-scores[p], order[p]))
 
 
-def _image_part(path: Path | str) -> dict:
-    return {"type": "image_url", "image_url": {"url": image_data_url(Path(path))}}
+def _image_part(path: Path | str, max_width: int = 1024) -> dict:
+    return {"type": "image_url", "image_url": {"url": image_data_url(Path(path), max_width=max_width)}}
 
 
 class _Run:
@@ -68,7 +71,10 @@ class _Run:
         self.usage, self.current_step = Usage(), None
         self.pages = {p["id"]: p for p in store.list_pages(case_id)}
         self.chunks = store.list_chunks(case_id)
-        self.retrieved: list[dict] = []
+        self.ranking: list[int] = []  # page ids, current stage
+        self.scores: dict[int, float] = {}
+        self.retrieved: list[dict] = []  # top RETRIEVE_N of the final stage
+        self.caption_text = ""
         self.answer = ""
 
     def emit(self, event: dict) -> None:
@@ -95,8 +101,8 @@ class _Run:
         return text.strip()
 
     async def text_query(self) -> str:
-        caption = await self.caption() if self.query.image_path else ""
-        return f"{self.query.text or ''}\n{caption}".strip()
+        self.caption_text = await self.caption() if self.query.image_path else ""
+        return f"{self.query.text or ''}\n{self.caption_text}".strip()
 
     async def embed_text_query(self, text: str):
         vecs, u = await self.gw.embed_text([text], tags=self.tags("embed_query"))
@@ -110,22 +116,63 @@ class _Run:
         self.usage += u
         return vecs[0]
 
-    def set_retrieved(self, ranked: list[tuple[int, float]]) -> None:
+    def set_stage(self, stage: str, page_ids: list[int], extra: dict | None = None) -> None:
+        """Make `page_ids` the current ranking and emit it as one retrieval stage (top RETRIEVE_N)."""
+        self.ranking = [pid for pid in dict.fromkeys(page_ids) if pid in self.pages]
+        score = lambda pid: round(self.scores[pid], 4) if pid in self.scores else None  # noqa: E731
+        self.retrieved = [{"page_id": pid, "file_id": self.pages[pid]["file_id"], "page_no": self.pages[pid]["page_no"],
+                           "score": score(pid), "thumb": f"/cases/{self.case_id}/pages/{pid}.jpg"}
+                          for pid in self.ranking[:config.RETRIEVE_N]]
+        self.emit({"type": "retrieval", "stage": stage, "pages": self.retrieved, **(extra or {})})
+
+    def retrieved_from_index(self, ranked: list[tuple[int, float]]) -> list[int]:
         # The index may be newer or older than the turn's snapshot (a file added or deleted meanwhile).
         self.pages = {p["id"]: p for p in self.store.list_pages(self.case_id)}
-        ranked = [(pid, score) for pid, score in ranked if pid in self.pages]
-        self.retrieved = [{"page_id": pid, "file_id": self.pages[pid]["file_id"],
-                           "page_no": self.pages[pid]["page_no"], "score": round(score, 4),
-                           "thumb": f"/cases/{self.case_id}/pages/{pid}.jpg"}
-                          for pid, score in ranked[:config.RETRIEVE_N]]
-        self.emit({"type": "retrieval", "pages": self.retrieved})
+        self.scores.update(ranked)
+        return [pid for pid, _ in ranked if pid in self.pages]
 
     def question_parts(self, with_query_image: bool) -> list[dict]:
         question = self.query.text or IMAGE_ONLY_QUESTION
         parts = [{"type": "text", "text": f"Question: {question}"}]
         if with_query_image and self.query.image_path:
             parts += [{"type": "text", "text": "Query image:"}, _image_part(self.query.image_path)]
+        elif self.caption_text:  # text RAG never sees the image itself, only its caption
+            parts.append({"type": "text", "text": f"Query image (described): {self.caption_text}"})
         return parts
+
+    def page_text(self, pid: int) -> str:
+        chunks = [c["text"] for c in self.chunks if c["page_id"] == pid]
+        return "\n".join(chunks) if chunks else (self.pages[pid]["text"] or "")
+
+    def evidence(self, pid: int, for_rerank: bool) -> list[dict]:
+        """What this method shows of one page: text RAG text, image RAG the image, mixed RAG both."""
+        page = self.pages[pid]
+        width = config.RERANK_IMAGE_WIDTH if for_rerank else 1024
+        text_chars = {"text": 1500, "mix": 1000} if for_rerank else {"text": None, "mix": MIX_PAGE_TEXT_CHARS}
+        label = "" if for_rerank else f"[p.{page['page_no']}] "  # candidates are never labelled by page number
+        if self.method == "text":
+            return [{"type": "text", "text": label + self.page_text(pid)[:text_chars["text"]]}]
+        if self.method == "image":
+            return ([{"type": "text", "text": label.strip()}] if label else []) + [_image_part(page["image_path"], width)]
+        return [{"type": "text", "text": label + (page["text"] or "")[:text_chars["mix"]]},
+                _image_part(page["image_path"], width)]
+
+    async def page_refs_and_rerank(self) -> None:
+        """Stages after retrieval: pages named in the question join the candidates, then the generator reranks."""
+        files = {f["id"]: f["kind"] for f in self.store.list_files(self.case_id)}
+        refs = [pid for pid in referenced_pages(list(self.pages.values()), files, page_refs(self.query.text))
+                if pid in self.pages]
+        self.set_stage("page_ref", (refs + [p for p in self.ranking if p not in refs])[:config.RERANK_N], {"refs": refs})
+        async with self.step("rerank"):
+            candidates = [self.evidence(pid, for_rerank=True) for pid in self.ranking]
+            messages = build_messages(self.question_parts(with_query_image=self.method != "text"), candidates)
+            reply, u = await self.gw.chat(messages, alias="gen", tags=self.tags("rerank"))
+            self.usage += u
+        order = parse_ranking(reply, len(self.ranking))
+        if order is None:
+            self.emit({"type": "rerank_fallback"})
+            order = list(range(len(self.ranking)))
+        self.set_stage("rerank", [self.ranking[i] for i in order])
 
     async def generate(self, context: list[dict], with_query_image: bool) -> None:
         async with self.step("generate"):
@@ -138,8 +185,10 @@ class _Run:
                     self.answer += piece
                     self.emit({"type": "token", "delta": piece})
 
-    def context_pages(self) -> list[dict]:
-        return [self.pages[r["page_id"]] for r in self.retrieved[:config.CONTEXT_K]]
+    async def finish(self) -> None:
+        await self.page_refs_and_rerank()
+        context = [part for pid in self.ranking[:config.CONTEXT_K] for part in self.evidence(pid, for_rerank=False)]
+        await self.generate(context, with_query_image=self.method != "text")
 
     # --- the three methods ---------------------------------------------------------------
     async def run_text(self) -> None:
@@ -150,23 +199,15 @@ class _Run:
         async with self.step("embed_query"):
             qvec = await self.embed_text_query(text)
         async with self.step("retrieve"):
-            self.set_retrieved(index.search_text(self.case_id, qvec, config.RETRIEVE_N))
-        by_page = {}
-        for c in self.chunks:
-            by_page.setdefault(c["page_id"], []).append(c["text"])
-        context = [{"type": "text", "text": f"[p.{p['page_no']}] " + "\n".join(by_page.get(p["id"], []))}
-                   for p in self.context_pages()]
-        await self.generate(context, with_query_image=False)
+            self.set_stage("retrieve", self.retrieved_from_index(index.search_text(self.case_id, qvec, config.RERANK_N)))
+        await self.finish()
 
     async def run_image(self) -> None:
         async with self.step("embed_query"):
             qvec = await self.embed_image_query()
         async with self.step("retrieve"):
-            self.set_retrieved(index.search_image(self.case_id, qvec, config.RETRIEVE_N))
-        context = []
-        for p in self.context_pages():
-            context += [{"type": "text", "text": f"[p.{p['page_no']}]"}, _image_part(p["image_path"])]
-        await self.generate(context, with_query_image=True)
+            self.set_stage("retrieve", self.retrieved_from_index(index.search_image(self.case_id, qvec, config.RERANK_N)))
+        await self.finish()
 
     async def run_mix(self) -> None:
         text = await self.text_query()
@@ -174,16 +215,14 @@ class _Run:
             tvec = await self.embed_text_query(text) if text and self.chunks else None
             ivec = await self.embed_image_query()
         async with self.step("retrieve"):
-            text_rank = index.search_text(self.case_id, tvec, MIX_CANDIDATES) if tvec is not None else []
-            image_rank = index.search_image(self.case_id, ivec, MIX_CANDIDATES)
-            fused = rrf([[p for p, _ in text_rank], [p for p, _ in image_rank]])
-            scores = {p: 1.0 / (config.RRF_K + i) for i, p in enumerate(fused, 1)}
-            self.set_retrieved([(p, scores[p]) for p in fused])
-        context = []
-        for p in self.context_pages():
-            context += [{"type": "text", "text": f"[p.{p['page_no']}] {p['text'][:MIX_PAGE_TEXT_CHARS]}"},
-                        _image_part(p["image_path"])]
-        await self.generate(context, with_query_image=True)
+            text_rank = self.retrieved_from_index(
+                index.search_text(self.case_id, tvec, MIX_CANDIDATES) if tvec is not None else [])
+            image_rank = self.retrieved_from_index(index.search_image(self.case_id, ivec, MIX_CANDIDATES))
+            self.scores = {}  # text and image scores are not comparable; mixed RAG ranks by fusion only
+            textless = {pid for pid, p in self.pages.items() if len((p["text"] or "").strip()) < config.TEXTLESS_CHARS}
+            self.set_stage("retrieve_plain", rrf([text_rank, image_rank])[:config.RERANK_N])
+            self.set_stage("retrieve", fuse(text_rank, image_rank, textless)[:config.RERANK_N])
+        await self.finish()
 
     async def run(self) -> None:
         t0, error = time.perf_counter(), None

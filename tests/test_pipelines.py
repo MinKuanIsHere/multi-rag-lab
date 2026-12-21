@@ -54,10 +54,10 @@ async def test_each_method_emits_ordered_steps(store):
     case = await _case(store, gw)
     turn, events = await _run(store, gw, case, Query("bravo?", None))
     for m in METHODS:
-        assert _steps(events, m) == ["embed_query", "retrieve", "generate"]
+        assert _steps(events, m) == ["embed_query", "retrieve", "rerank", "generate"]
         done = [e for e in events if e["method"] == m and e["type"] == "done"]
         assert len(done) == 1 and done[0]["tokens"]["in"] > 0
-        retrieval = next(e for e in events if e["method"] == m and e["type"] == "retrieval")
+        retrieval = [e for e in events if e["method"] == m and e["type"] == "retrieval"][-1]
         assert len(retrieval["pages"]) == config.RETRIEVE_N - 1  # the case has only 4 pages
         assert retrieval["pages"][0]["thumb"] == f"/cases/{case}/pages/{retrieval['pages'][0]['page_id']}.jpg"
     assert sorted(r["method"] for r in store.list_results(case)) == sorted(METHODS)
@@ -117,3 +117,93 @@ async def test_scanned_pdf_text_method_reports_no_text(store):
     errors = [e for e in events if e["type"] == "error"]
     assert [(e["method"], e["message"]) for e in errors] == [("text", "no text found in this document")]
     assert any(e["method"] == "image" and e["type"] == "token" for e in events)
+
+
+# --- v4: stages, page references, rerank -------------------------------------------------------------------
+def _stages(events, method):
+    return [e for e in events if e["method"] == method and e["type"] == "retrieval"]
+
+
+def _rerank_call(gw, method):
+    calls = [c for c in gw.calls if c[0] == "chat" and c[3]["stage"] == "rerank" and c[3]["method"] == method]
+    assert len(calls) == 1 and calls[0][1] == "gen"
+    return calls[0][2]
+
+
+def _parts(messages):
+    return messages[1]["content"]
+
+
+async def test_stage_events(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    _, events = await _run(store, gw, case, Query("bravo?", None))
+    for m in ("text", "image"):
+        assert [e["stage"] for e in _stages(events, m)] == ["retrieve", "page_ref", "rerank"]
+    assert [e["stage"] for e in _stages(events, "mix")] == ["retrieve_plain", "retrieve", "page_ref", "rerank"]
+
+
+async def test_rerank_reorders(store):
+    gw = FakeGateway(rerank_reply='{"ranking": [2, 1]}')
+    case = await _case(store, gw, texts=("alpha", "bravo"))
+    _, events = await _run(store, gw, case, Query("bravo?", None))
+    for m in METHODS:
+        stages = {e["stage"]: [p["page_id"] for p in e["pages"]] for e in _stages(events, m)}
+        assert stages["rerank"] == stages["page_ref"][::-1]
+
+
+async def test_rerank_modality(store):
+    gw = FakeGateway()
+    case = await _case(store, gw, texts=("alpha zulu-marker", "bravo", "charlie"))
+    await _run(store, gw, case, Query("what?", None))
+    text_parts = _parts(_rerank_call(gw, "text"))
+    assert not [p for p in text_parts if p["type"] == "image_url"]
+    assert any("zulu-marker" in p.get("text", "") for p in text_parts)
+    image_parts = _parts(_rerank_call(gw, "image"))
+    assert len([p for p in image_parts if p["type"] == "image_url"]) == 3
+    assert not any("zulu-marker" in p.get("text", "") for p in image_parts)
+    mix_parts = _parts(_rerank_call(gw, "mix"))
+    assert [p for p in mix_parts if p["type"] == "image_url"]
+    assert any("zulu-marker" in p.get("text", "") for p in mix_parts)
+
+
+async def test_rerank_fallback_event(store):
+    gw = FakeGateway(rerank_reply="no idea")
+    case = await _case(store, gw)
+    _, events = await _run(store, gw, case, Query("bravo?", None))
+    for m in METHODS:
+        assert len([e for e in events if e["method"] == m and e["type"] == "rerank_fallback"]) == 1
+        stages = {e["stage"]: e["pages"] for e in _stages(events, m)}
+        assert stages["rerank"] == stages["page_ref"]
+
+
+async def test_page_ref_added(store):
+    gw = FakeGateway()
+    case = await _case(store, gw, texts=("alpha", "bravo", "charlie"))
+    first = store.list_pages(case)[0]["id"]
+    _, events = await _run(store, gw, case, Query("解析第一頁", None))
+    for m in METHODS:
+        page_ref = next(e for e in _stages(events, m) if e["stage"] == "page_ref")
+        assert page_ref["pages"][0]["page_id"] == first and page_ref["refs"] == [first]
+
+
+async def test_small_document(store):
+    gw = FakeGateway()
+    case = await _case(store, gw, texts=("alpha", "bravo", "charlie"))
+    await _run(store, gw, case, Query("bravo?", None))
+    for m in METHODS:
+        labels = [p["text"] for p in _parts(_rerank_call(gw, m)) if p.get("text", "").startswith("[candidate")]
+        assert labels == ["[candidate 1]", "[candidate 2]", "[candidate 3]"]
+
+
+async def test_image_only_question_text(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    await _run(store, gw, case, Query(None, Path("/tmp/q.png")))
+    calls = [c for c in gw.calls if c[3]["stage"] in ("rerank", "generate")]
+    assert len(calls) == 6
+    for _, _, messages, _ in calls:
+        text = " ".join(p.get("text", "") for p in messages[1]["content"])
+        assert "Which page of the document shows this image?" in text
+    text_gen = next(c for c in calls if c[3]["stage"] == "generate" and c[3]["method"] == "text")
+    assert "a diagram" in " ".join(p.get("text", "") for p in text_gen[2][1]["content"])  # its caption

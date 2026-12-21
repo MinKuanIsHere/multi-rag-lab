@@ -5,6 +5,7 @@ import json
 import numpy as np
 
 from rag_api.gateway import Usage
+from rag_api.rerank import RERANK_PROMPT
 
 DIM = 64
 
@@ -16,9 +17,10 @@ def onehot(key: str) -> np.ndarray:
 
 
 class FakeGateway:
-    def __init__(self, answer=("第2頁", "。"), fail_multimodal=False):
+    def __init__(self, answer=("第2頁", "。"), fail_multimodal=False, rerank_reply='{"ranking": []}'):
         self.answer = list(answer)
         self.fail_multimodal = fail_multimodal
+        self.rerank_reply = rerank_reply  # an empty ranking keeps the retrieval order
         self.calls = []  # (kind, alias_or_None, payload, tags)
 
     async def chat_stream(self, messages, *, alias, tags):
@@ -29,6 +31,8 @@ class FakeGateway:
 
     async def chat(self, messages, *, alias, tags):
         self.calls.append(("chat", alias, messages, tags))
+        if messages[0]["content"] == RERANK_PROMPT:
+            return self.rerank_reply, Usage(400, 8, 1)
         return "a diagram", Usage(50, 3, 1)
 
     async def embed_text(self, texts, *, tags):
