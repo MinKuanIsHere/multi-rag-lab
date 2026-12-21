@@ -95,6 +95,14 @@ async def test_page_image_scoped_to_case(client, store, pdf_factory):
     assert (await client.get(f"/cases/{b}/pages/{page_a}.jpg")).status_code == 404
 
 
+async def test_html_upload_is_rendered_and_text_extracted(client, store):
+    case = await _case(client)
+    html = b"<html><body><h1>Zebra handbook</h1><p>unique-marker-7731 lives here.</p></body></html>"
+    resp = await client.post(f"/cases/{case}/files", files={"file": ("page.html", html, "text/html")})
+    assert resp.status_code == 200 and resp.json()["pages"] >= 1
+    assert any("unique-marker-7731" in c["text"] for c in store.list_chunks(case))
+
+
 async def test_upload_too_many_pages_is_413(client, pdf_factory):
     case = await _case(client)
     resp = await _upload(client, case, pdf_factory(["p"] * 61))

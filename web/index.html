@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>multi-rag-lab</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<aside id="sidebar">
+  <div class="side-head"><span>Cases</span><button id="new-case" title="新增 case">+</button></div>
+  <ul id="case-list"></ul>
+</aside>
+<main id="main">
+  <header id="case-head" hidden>
+    <div class="title-row"><h1 id="case-title"></h1><span id="replay-controls" hidden><button id="replay-all">直接顯示全部</button></span></div>
+    <div id="file-bar">
+      <span id="files"></span>
+      <span class="live-only">
+        <label class="btn">+上傳檔案<input id="upload" type="file" accept=".pdf,.html,.htm" hidden></label>
+        <button id="add-url">+URL</button>
+        <a id="export" class="btn">匯出HTML</a>
+      </span>
+      <span id="upload-status"></span>
+    </div>
+  </header>
+  <section id="turns"><p id="empty-hint">左側建立或選擇一個 case，上傳 PDF 後開始提問。</p></section>
+  <form id="ask" class="live-only" hidden>
+    <input id="q-text" type="text" placeholder="輸入問題…" autocomplete="off">
+    <span id="q-image-name"></span>
+    <label class="btn">📎圖片<input id="q-image" type="file" accept="image/*" hidden></label>
+    <button type="submit">送出</button>
+  </form>
+</main>
+<div id="lightbox" hidden><img alt=""></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

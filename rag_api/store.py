@@ -102,6 +102,10 @@ class Store:
         return self._exec("INSERT INTO turns(case_id, idx, query_text, query_image_path, created_at) "
                           "VALUES (?,?,?,?,?)", (case_id, idx, query_text, query_image_path, time.time())).lastrowid
 
+    def get_turn(self, turn_id: int) -> dict | None:
+        rows = self._rows("SELECT * FROM turns WHERE id=?", (turn_id,))
+        return rows[0] if rows else None
+
     def list_turns(self, case_id: int) -> list[dict]:
         return self._rows("SELECT * FROM turns WHERE case_id=? ORDER BY idx", (case_id,))
 

@@ -8,17 +8,17 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
 from . import config, index
+from .export import WEB_DIR, case_detail, export_case
 from .ingest import TooManyPages, ingest_pdf, ingest_url
 from .pipelines import METHODS, Query, run_turn
 from .store import Store
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 SSE_POLL_S = 0.1
 
 
@@ -70,10 +70,21 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
 
     @app.get("/cases/{case_id}")
     def get_case(case_id: int):
-        s = app.state.store
-        case = get_case_or_404(case_id)
-        turns = [{"turn": t, "events": s.events_after(t["id"], 0)} for t in s.list_turns(case_id)]
-        return {"case": case, "files": s.list_files(case_id), "turns": turns}
+        get_case_or_404(case_id)
+        return case_detail(app.state.store, case_id)
+
+    @app.get("/cases/{case_id}/export")
+    def export(case_id: int):
+        get_case_or_404(case_id)
+        return HTMLResponse(export_case(app.state.store, case_id),
+                            headers={"Content-Disposition": f'attachment; filename="case-{case_id}.html"'})
+
+    @app.get("/turns/{turn_id}/query.jpg")
+    def query_image(turn_id: int):
+        turn = app.state.store.get_turn(turn_id)
+        if not turn or not turn["query_image_path"]:
+            raise HTTPException(404, "no query image")
+        return FileResponse(turn["query_image_path"], media_type="image/png")
 
     @app.delete("/cases/{case_id}")
     def delete_case(case_id: int):
@@ -108,7 +119,8 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
                 if kind == "pdf":
                     await asyncio.to_thread(ingest_pdf, s, case_id, file_id, saved)
                 else:
-                    await asyncio.to_thread(ingest_url, s, case_id, file_id, saved.resolve().as_uri())
+                    # pixelshot takes a plain path for local files; it mangles file:// URLs into a relative path.
+                    await asyncio.to_thread(ingest_url, s, case_id, file_id, str(saved.resolve()))
         except TooManyPages as e:
             raise HTTPException(413, str(e))
         await index.build_case_index(s, app.state.gateway, case_id)
