@@ -1,29 +1,10 @@
-// One renderer for both modes: live (API + SSE) and offline (case data embedded by the export).
+// multi-rag-lab single-page app. Two data sources with one interface: the live API (fetch + SSE) and the
+// read-only showcase (window.SHOWCASE, embedded by eval.showcase). Rendering never talks to the server directly.
 const METHODS = [["text", "Text RAG"], ["image", "Image RAG"], ["mix", "Mixed RAG"]];
-const OFFLINE = document.getElementById("case-data");
+const STATIC = window.SHOWCASE || null;
 const $ = (sel) => document.querySelector(sel);
-let currentCase = null;
-let replayTimers = [];
-let liveSources = [];  // open EventSources; closed whenever the case view is redrawn
 
-function h(tag, attrs = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (v !== null && v !== undefined) el.setAttribute(k, v);
-  }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) el.append(kid);
-  return el;
-}
-
-const fmtMs = (ms) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
-
-function lightbox(src) {
-  const box = $("#lightbox");
-  box.querySelector("img").src = src;
-  box.hidden = false;
-}
-
+// live source start
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
   if (!res.ok) {
@@ -33,21 +14,185 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
-// ---- one turn: question + three columns, updated by events ----
+const liveSource = {
+  readOnly: false,
+  listCases: () => api("/cases"),
+  getCase: (id) => api(`/cases/${id}`),
+  getFiles: (id) => api(`/cases/${id}/files`),
+  readme: async () => (await fetch("/readme")).text(),
+  report: async (lang) => {
+    const res = await fetch(lang === "zh-TW" ? "/report.zh-TW" : "/report");
+    return res.ok ? res.text() : null;
+  },
+  createCase: () => api("/cases", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+  upload: (id, form) => api(`/cases/${id}/files`, { method: "POST", body: form }),
+  deleteFile: (id, fileId) => api(`/cases/${id}/files/${fileId}`, { method: "DELETE" }),
+  ask: (id, form) => api(`/cases/${id}/turns`, { method: "POST", body: form }),
+  follow: (turnId, after, onEvent) => {
+    const es = new EventSource(`/turns/${turnId}/events?after=${after}`);
+    es.onmessage = (msg) => onEvent(JSON.parse(msg.data), es);
+    return es;
+  },
+};
+// live source end
+
+const showcaseSource = STATIC && {
+  readOnly: true,
+  listCases: async () => STATIC.cases.map((c) => c.case),
+  getCase: async (id) => STATIC.cases.find((c) => c.case.id === id),
+  getFiles: async (id) => STATIC.files[id] || [],
+  readme: async () => STATIC.readme,
+  report: async (lang) => STATIC.report[lang] || null,
+};
+const source = STATIC ? showcaseSource : liveSource;
+
+// ---------------------------------------------------------------- helpers
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) el.append(kid);
+  return el;
+}
+const fmtMs = (ms) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
+function fmtSize(file) {
+  if (file.kind === "url") return "web page";
+  const b = file.size_bytes;
+  if (b == null) return "size unknown";
+  return b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(1)} MB`;
+}
+const pad = (n) => String(n).padStart(2, "0");
+function fmtTime(seconds) {
+  const d = new Date(seconds * 1000);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function renderMarkdown(el, text) {
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text || ""));
+}
+function lightbox(src) {
+  $("#lightbox img").src = src;
+  $("#lightbox").hidden = false;
+}
+
+// ---------------------------------------------------------------- layout state
+const state = { caseId: null, timers: [], streams: [], filePoll: null };
+
+function setPanel(side, open) {
+  if (side === "left") {
+    $("#left").classList.toggle("collapsed", !open);
+    $("#open-left").hidden = open;
+  } else {
+    $("#right").hidden = !open || !state.caseId;
+    $("#open-right").hidden = open || !state.caseId;
+  }
+  localStorage.setItem(`panel-${side}`, open ? "open" : "closed");
+}
+const panelOpen = (side) => localStorage.getItem(`panel-${side}`) !== "closed";
+
+function stopActivity() {
+  state.timers.forEach(clearTimeout);
+  state.timers = [];
+  state.streams.forEach((s) => s.close());
+  state.streams = [];
+  clearTimeout(state.filePoll);
+}
+
+function showView(name, title) {
+  for (const v of ["project", "report", "case"]) $(`#view-${v}`).hidden = v !== name;
+  $("#view-title").textContent = title;
+  $("#report-langs").hidden = name !== "report";
+  $("#replay-controls").hidden = true;
+  document.querySelectorAll(".nav-item").forEach((a) => a.classList.toggle("active", a.dataset.view === name));
+  if (name !== "case") {
+    state.caseId = null;
+    setPanel("right", panelOpen("right"));
+  }
+}
+
+// ---------------------------------------------------------------- history
+async function loadHistory() {
+  const cases = await source.listCases();
+  $("#history").replaceChildren(...cases.map((c) => h("li", {
+    class: c.id === state.caseId ? "active" : "", title: c.title,
+    onclick: () => { location.hash = `case=${c.id}`; },
+  }, c.title, c.source === "eval" ? h("span", { class: "tag" }, "eval") : null)));
+}
+
+// ---------------------------------------------------------------- project and report
+async function openProject() {
+  stopActivity();
+  showView("project", "multi-rag-lab");
+  const el = $("#view-project");
+  renderMarkdown(el, await source.readme());
+  const blocks = [...el.querySelectorAll("code.language-mermaid")];
+  for (const code of blocks) {
+    const div = h("div", { class: "mermaid" }, code.textContent);
+    code.parentElement.replaceWith(div);
+  }
+  if (blocks.length) mermaid.run({ nodes: el.querySelectorAll(".mermaid") });
+}
+
+async function openReport(lang = "en") {
+  stopActivity();
+  showView("report", "Report");
+  const html = await source.report(lang);
+  $("#report-frame").hidden = !html;
+  $("#no-report").hidden = !!html;
+  if (!html) {
+    $("#no-report").textContent = "No report yet — run the evaluation (see Quick start).";
+    return;
+  }
+  const frame = $("#report-frame");
+  frame.onload = () => {
+    // The report's own language link points at a sibling file; inside the app switch languages here instead.
+    for (const a of frame.contentDocument.querySelectorAll('a[href$="report.zh-TW.html"], a[href$="report.html"]')) {
+      a.addEventListener("click", (e) => { e.preventDefault(); openReport(a.getAttribute("href").includes("zh-TW") ? "zh-TW" : "en"); });
+    }
+  };
+  frame.srcdoc = html;
+}
+
+// ---------------------------------------------------------------- one question: three columns
 function turnView(turn) {
+  const ev = turn.eval || null;
   const cols = {};
   const columns = METHODS.map(([m, label]) => {
     const col = {
-      steps: h("ul", { class: "steps" }), thumbs: h("div", { class: "thumbs" }),
-      answer: h("div", { class: "answer" }), totals: h("div", { class: "totals" }), stepEls: {},
+      steps: h("ul", { class: "steps" }), outcome: h("div", { class: "outcome" }), thumbs: h("div", { class: "thumbs" }),
+      answer: h("div", { class: "answer" }), score: h("div", { class: "score" }), totals: h("div", { class: "totals" }),
+      stepEls: {}, text: "", pending: null,
     };
     cols[m] = col;
-    return h("div", { class: "col", "data-method": m }, h("h3", {}, label), col.steps, col.thumbs, col.answer, col.totals);
+    return h("div", { class: "col", "data-method": m }, h("h3", {}, label), col.steps, col.outcome, col.thumbs,
+             col.answer, col.score, col.totals);
   });
   const img = turn.query_image_url
     ? h("img", { src: turn.query_image_url, alt: "query image", onclick: () => lightbox(turn.query_image_url) }) : null;
+  const gt = ev ? h("div", { class: "gt" }, h("b", {}, "Ground truth: "),
+                    `page ${ev.gold_pages.map((p) => `p.${p}`).join(", ")}`,
+                    ev.reference != null ? ` · answer “${ev.reference}”` : " · image-only question (no reference answer)")
+    : null;
   const el = h("div", { class: "turn" },
-    h("div", { class: "question" }, `Q${turn.idx || ""}: `, turn.query_text || "", img), h("div", { class: "cols" }, columns));
+    h("div", { class: "question" }, h("span", { class: "when" }, fmtTime(turn.created_at)),
+      turn.query_text ? h("span", { class: "q" }, turn.query_text) : null, img),
+    gt, h("div", { class: "cols" }, columns));
+
+  if (ev) {
+    for (const [m] of METHODS) {
+      const r = ev.methods[m];
+      if (!r) continue;
+      cols[m].outcome.className = `outcome ${r.rank ? "good" : "bad"}`;
+      cols[m].outcome.textContent = r.rank ? `✓ gold at rank ${r.rank}` : "× gold not in top 5";
+      if (r.score != null) cols[m].score.textContent = `answer score ${r.score.toFixed(2)} · extracted: ${r.pred ?? "—"}`;
+    }
+  }
+
+  function flush(col) {
+    col.pending = null;
+    renderMarkdown(col.answer, col.text);
+  }
 
   function apply(e) {
     const col = cols[e.method];
@@ -62,16 +207,21 @@ function turnView(turn) {
       li.firstChild.textContent = `✓ ${e.step}`;
       li.lastChild.textContent = fmtMs(e.ms);
     } else if (e.type === "retrieval") {
+      const gold = ev ? ev.gold_pages : [];
       col.thumbs.replaceChildren(...e.pages.map((p) =>
-        h("div", { class: "thumb", title: `score ${p.score}`, onclick: () => lightbox(p.thumb) },
+        h("div", { class: `thumb${gold.includes(p.page_no) ? " gold" : ""}`, title: `score ${p.score}`,
+                   onclick: () => lightbox(p.thumb) },
           h("img", { src: p.thumb, alt: `p.${p.page_no}`, loading: "lazy" }), `p.${p.page_no}`)));
     } else if (e.type === "token") {
-      col.answer.append(e.delta);
+      col.text += e.delta;
+      if (!col.pending) col.pending = setTimeout(() => flush(col), 100);
     } else if (e.type === "error") {
-      col.steps.append(h("li", { class: "error" }, h("span", {}, `✗ ${e.step || ""}`), h("span", {}, "")));
-      col.answer.classList.remove("streaming");
-      col.answer.append(e.message);
+      col.steps.append(h("li", { class: "error" }, h("span", {}, `× ${e.step || ""}`), h("span", {}, "")));
+      col.text += `${col.text ? "\n\n" : ""}**Error:** ${e.message}`;
+      flush(col);
     } else if (e.type === "done") {
+      clearTimeout(col.pending);
+      flush(col);
       col.answer.classList.remove("streaming");
       col.totals.textContent = `${e.tokens.in}↑ ${e.tokens.out}↓ tok · ${fmtMs(e.total_ms)} · ${e.llm_calls} calls`;
     }
@@ -79,89 +229,114 @@ function turnView(turn) {
   return { el, apply };
 }
 
-// ---- case rendering (history, offline replay) ----
-function clearReplay() {
-  replayTimers.forEach(clearTimeout);
-  replayTimers = [];
-  liveSources.forEach((s) => s.close());
-  liveSources = [];
-}
-
-// Stream a turn's events after `after` into its view until all three methods are done.
-function follow(turnId, view, after = 0) {
-  const source = new EventSource(`/turns/${turnId}/events?after=${after}`);
-  liveSources.push(source);
-  let done = 0;
-  source.onmessage = (msg) => {
-    const e = JSON.parse(msg.data);
-    view.apply(e);
-    if (e.type === "done" && ++done === METHODS.length) source.close();
-  };
-  return source;
-}
-
-function renderCase(detail, mode) {
-  clearReplay();
-  const { case: c, files, turns } = detail;
-  $("#case-head").hidden = false;
-  $("#case-title").textContent = c.source === "eval" ? `eval · ${c.title}` : c.title;
-  $("#files").replaceChildren(...files.map((f) => h("span", { class: "file" }, f.name,
-    OFFLINE ? null : h("button", { title: "Delete", onclick: () => deleteFile(f.id) }, "×"))));
-  if (!OFFLINE) $("#export").href = `/cases/${c.id}/export`;
-  $("#ask").hidden = !!OFFLINE;
-  const views = turns.map((t) => ({ view: turnView(t.turn), events: t.events }));
-  $("#turns").replaceChildren(...views.map((v) => v.view.el));
-  if (mode === "timed") {
-    let offset = 0;  // play turns one after another, each with its recorded timing
-    for (const { view, events } of views) {
-      for (const e of events) replayTimers.push(setTimeout(() => view.apply(e), offset + e.t_ms));
-      offset += (events.length ? events[events.length - 1].t_ms : 0) + 800;
-    }
-  } else {
-    views.forEach(({ view, events }) => events.forEach(view.apply));
-  }
-  if (!OFFLINE) {
-    // A turn still running (page refreshed or redrawn mid-answer) continues from its last stored event.
-    turns.forEach((t, i) => {
-      const finished = t.events.filter((e) => e.type === "done").length;
-      if (finished < METHODS.length) {
-        const last = t.events.length ? t.events[t.events.length - 1].seq : 0;
-        follow(t.turn.id, views[i].view, last);
-      }
-    });
-  }
-}
-
-// ---- live mode ----
-async function loadCases() {
-  const cases = await api("/cases");
-  $("#case-list").replaceChildren(...cases.map((c) => h("li", {
-    class: c.id === currentCase ? "active" : "", onclick: () => { location.hash = `case=${c.id}`; },
-  }, c.source === "eval" ? h("span", { class: "tag" }, "eval") : null, `#${c.id} ${c.title}`)));
-}
-
+// ---------------------------------------------------------------- a session
 async function openCase(id) {
-  currentCase = id;
-  $("#upload-status").textContent = "";
-  renderCase(await api(`/cases/${id}`), "instant");
-  await loadCases();
+  stopActivity();
+  state.caseId = id;
+  showView("case", "");
+  state.caseId = id;
+  setPanel("right", panelOpen("right"));
+  const detail = await source.getCase(id);
+  if (!detail) return openProject();
+  $("#view-title").textContent = detail.case.title;
+  const views = detail.turns.map((t) => ({ view: turnView(t.turn), events: t.events, turn: t.turn }));
+  $("#turns").replaceChildren(...views.map((v) => v.view.el));
+  if (!views.length) $("#turns").append(h("p", { class: "empty" }, "Upload a PDF on the right, then ask a question."));
+
+  if (source.readOnly) {
+    let offset = 0;  // replay turns one after another with their recorded timing
+    for (const { view, events } of views) {
+      for (const e of events) state.timers.push(setTimeout(() => view.apply(e), offset + e.t_ms));
+      offset += (events.length ? events[events.length - 1].t_ms : 0) + 600;
+    }
+    $("#replay-controls").hidden = !views.length;
+    $("#show-all").onclick = () => {
+      stopActivity();
+      $("#turns").replaceChildren(...views.map(({ turn, events }) => {
+        const v = turnView(turn);
+        events.forEach(v.apply);
+        return v.el;
+      }));
+    };
+  } else {
+    for (const { view, events, turn } of views) {
+      events.forEach(view.apply);
+      // a turn still running (page refreshed mid-answer) continues from its last stored event
+      if (events.filter((e) => e.type === "done").length < METHODS.length) {
+        followTurn(turn.id, view, events.length ? events[events.length - 1].seq : 0);
+      }
+    }
+  }
+  await Promise.all([loadFiles(), loadHistory()]);
 }
 
-async function sendFile(form) {
-  $("#upload-status").textContent = "Ingesting…";
-  try {
-    const r = await api(`/cases/${currentCase}/files`, { method: "POST", body: form });
-    await openCase(currentCase);
-    $("#upload-status").textContent = `Done: ${r.pages} pages in ${fmtMs(r.ingest_ms)}`;
-  } catch (err) {
-    $("#upload-status").textContent = `Failed: ${err.message}`;
+function followTurn(turnId, view, after = 0) {
+  let done = 0;
+  state.streams.push(source.follow(turnId, after, (e, stream) => {
+    view.apply(e);
+    if (e.type === "done" && ++done === METHODS.length) {
+      stream.close();
+      loadHistory();
+    }
+  }));
+}
+
+async function loadFiles() {
+  if (!state.caseId) return;
+  const id = state.caseId;
+  const files = await source.getFiles(id);
+  if (id !== state.caseId) return;
+  $("#files").replaceChildren(...files.map((f) => {
+    const status = f.status === "ingesting" ? `⟳ ${f.progress || "queued"}`
+      : f.status === "failed" ? `failed: ${f.error || "unknown error"}` : `ready · ${fmtMs(f.ingest_ms || 0)}`;
+    return h("li", {},
+      h("div", { class: "fname" }, h("span", {}, f.name),
+        h("button", { class: "icon", title: "Delete", disabled: source.readOnly, onclick: () => deleteFile(f.id) }, "×")),
+      h("div", { class: "fmeta" }, `${fmtSize(f)} · ${f.pages ?? "?"} pages`),
+      h("div", { class: `fmeta fstatus ${f.status}` }, status));
+  }));
+  if (!files.length) $("#files").append(h("li", { class: "fmeta" }, "No files yet."));
+  if (files.some((f) => f.status === "ingesting")) state.filePoll = setTimeout(loadFiles, 1000);
+}
+
+// ---------------------------------------------------------------- live actions
+async function newChat() {
+  const { id } = await source.createCase();
+  location.hash = `case=${id}`;
+}
+
+async function uploadFiles(list) {
+  for (const file of list) {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      await source.upload(state.caseId, form);
+    } catch (err) {
+      alert(`${file.name}: ${err.message}`);
+    }
   }
+  clearTimeout(state.filePoll);
+  await Promise.all([loadFiles(), loadHistory()]);
+}
+
+async function addUrl() {
+  const url = prompt("URL (http:// or https://)");
+  if (!url) return;
+  const form = new FormData();
+  form.append("url", url);
+  try {
+    await source.upload(state.caseId, form);
+  } catch (err) {
+    alert(err.message);
+  }
+  clearTimeout(state.filePoll);
+  await loadFiles();
 }
 
 async function deleteFile(fileId) {
   if (!confirm("Delete this file?")) return;
-  await api(`/cases/${currentCase}/files/${fileId}`, { method: "DELETE" });
-  await openCase(currentCase);
+  await source.deleteFile(state.caseId, fileId);
+  await loadFiles();
 }
 
 async function ask(ev) {
@@ -174,7 +349,7 @@ async function ask(ev) {
   if (image) form.append("image", image);
   let turnId;
   try {
-    ({ turn_id: turnId } = await api(`/cases/${currentCase}/turns`, { method: "POST", body: form }));
+    ({ turn_id: turnId } = await source.ask(state.caseId, form));
   } catch (err) {
     alert(err.message);
     return;
@@ -182,55 +357,63 @@ async function ask(ev) {
   $("#q-text").value = "";
   $("#q-image").value = "";
   $("#q-image-name").textContent = "";
-  const view = turnView({ query_text: text, query_image_url: image ? URL.createObjectURL(image) : null });
-  $("#empty-hint")?.remove();
+  const view = turnView({ query_text: text, created_at: Date.now() / 1000,
+                          query_image_url: image ? URL.createObjectURL(image) : null });
+  $("#turns .empty")?.remove();
   $("#turns").append(view.el);
   view.el.scrollIntoView({ behavior: "smooth" });
-  follow(turnId, view);
+  followTurn(turnId, view);
+  loadHistory();
 }
 
-function initLive() {
-  $("#new-case").onclick = async () => {
-    const title = prompt("Case name");
-    if (!title) return;
-    const { id } = await api("/cases", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
+// ---------------------------------------------------------------- wiring
+function route() {
+  const m = location.hash.match(/case=(\d+)/);
+  if (m) openCase(Number(m[1]));
+  else if (location.hash === "#report") openReport();
+  else openProject();
+}
+
+function init() {
+  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
+  $("#collapse-left").onclick = () => setPanel("left", false);
+  $("#open-left").onclick = () => setPanel("left", true);
+  $("#collapse-right").onclick = () => setPanel("right", false);
+  $("#open-right").onclick = () => setPanel("right", true);
+  setPanel("left", panelOpen("left"));
+  $("#lightbox").onclick = () => { $("#lightbox").hidden = true; };
+  document.querySelectorAll("#report-langs button").forEach((b) => { b.onclick = () => openReport(b.dataset.lang); });
+
+  if (source.readOnly) {
+    document.body.classList.add("showcase");
+    $("#banner").hidden = false;
+    for (const el of ["#new-chat", "#q-text", "#q-image", "#upload", "#add-url"].map($)) {
+      el.disabled = true;
+      el.title = "Read-only showcase — run the project locally to chat";
+    }
+    document.querySelectorAll("#composer button, #composer .btn, #dropzone .btn").forEach((el) => {
+      el.disabled = true;
+      el.classList.add("disabled");
     });
-    location.hash = `case=${id}`;
-  };
-  $("#upload").onchange = (e) => {
-    const form = new FormData();
-    form.append("file", e.target.files[0]);
-    e.target.value = "";
-    sendFile(form);
-  };
-  $("#add-url").onclick = () => {
-    const url = prompt("URL (http:// or https://)");
-    if (!url) return;
-    const form = new FormData();
-    form.append("url", url);
-    sendFile(form);
-  };
-  $("#q-image").onchange = (e) => { $("#q-image-name").textContent = e.target.files[0]?.name || ""; };
-  $("#ask").onsubmit = ask;
-  const route = () => {
-    const m = location.hash.match(/case=(\d+)/);
-    if (m) openCase(Number(m[1]));
-    else loadCases();
-  };
+    $("#q-text").placeholder = "Read-only showcase — live chat runs locally (see Quick start)";
+  } else {
+    $("#new-chat").onclick = newChat;
+    $("#composer").onsubmit = ask;
+    $("#q-image").onchange = (e) => { $("#q-image-name").textContent = e.target.files[0]?.name || ""; };
+    $("#upload").onchange = (e) => { uploadFiles([...e.target.files]); e.target.value = ""; };
+    $("#add-url").onclick = addUrl;
+    const zone = $("#dropzone");
+    zone.ondragover = (e) => { e.preventDefault(); zone.classList.add("over"); };
+    zone.ondragleave = () => zone.classList.remove("over");
+    zone.ondrop = (e) => {
+      e.preventDefault();
+      zone.classList.remove("over");
+      uploadFiles([...e.dataTransfer.files].filter((f) => /\.(pdf|html?)$/i.test(f.name)));
+    };
+  }
   window.addEventListener("hashchange", route);
+  loadHistory();
   route();
 }
 
-function initOffline() {
-  const detail = JSON.parse(OFFLINE.textContent);
-  document.body.classList.add("offline");
-  $("#new-case").hidden = true;
-  $("#case-list").replaceChildren(h("li", { class: "active" }, `#${detail.case.id} ${detail.case.title}`));
-  $("#replay-controls").hidden = false;
-  $("#replay-all").onclick = () => renderCase(detail, "instant");
-  renderCase(detail, "timed");
-}
-
-$("#lightbox").onclick = () => { $("#lightbox").hidden = true; };
-if (OFFLINE) initOffline(); else initLive();
+init();

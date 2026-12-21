@@ -44,6 +44,16 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.executescript(SCHEMA)
             self._migrate()
+            self._backfill_sizes()
+
+    def _backfill_sizes(self) -> None:
+        """Files recorded before sizes were stored get theirs from the saved upload, when it still exists."""
+        rows = self._db.execute("SELECT id, origin FROM files WHERE size_bytes IS NULL AND kind != 'url'").fetchall()
+        with self._db:
+            for r in rows:
+                path = Path(r["origin"])
+                if path.is_file():
+                    self._db.execute("UPDATE files SET size_bytes=? WHERE id=?", (path.stat().st_size, r["id"]))
 
     def _migrate(self) -> None:
         """Bring a v0.1 database up to date without losing its cases."""

@@ -4,35 +4,69 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>multi-rag-lab</title>
+<!-- vendor: marked 18.4.2 (MIT), DOMPurify 3.5.2 (MPL-2.0 OR Apache-2.0), mermaid 13.0.0 (MIT) -->
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<aside id="sidebar">
-  <div class="side-head"><span>Cases</span><button id="new-case" title="New case">+</button></div>
-  <ul id="case-list"></ul>
-</aside>
-<main id="main">
-  <header id="case-head" hidden>
-    <div class="title-row"><h1 id="case-title"></h1><span id="replay-controls" hidden><button id="replay-all">Show all</button></span></div>
-    <div id="file-bar">
-      <span id="files"></span>
-      <span class="live-only">
-        <label class="btn">+ Upload file<input id="upload" type="file" accept=".pdf,.html,.htm" hidden></label>
-        <button id="add-url">+ URL</button>
-        <a id="export" class="btn">Export HTML</a>
-      </span>
-      <span id="upload-status"></span>
+<div id="banner" hidden>Read-only showcase — live chat runs locally (see Quick start). Evaluation data: MMLongBench-Doc, CC BY-NC 4.0.</div>
+<div id="app">
+  <aside id="left">
+    <div class="side-head">
+      <span class="brand">multi-rag-lab</span>
+      <button id="collapse-left" class="icon" title="Collapse sidebar">«</button>
     </div>
-  </header>
-  <section id="turns"><p id="empty-hint">Create or pick a case on the left, upload a PDF, then ask a question.</p></section>
-  <form id="ask" class="live-only" hidden>
-    <input id="q-text" type="text" placeholder="Ask a question…" autocomplete="off">
-    <span id="q-image-name"></span>
-    <label class="btn">📎 Image<input id="q-image" type="file" accept="image/*" hidden></label>
-    <button type="submit">Send</button>
-  </form>
-</main>
+    <nav>
+      <a class="nav-item" data-view="project" href="#project">◆ multi-rag-lab</a>
+      <a class="nav-item" data-view="report" href="#report">◆ Report</a>
+    </nav>
+    <button id="new-chat" class="new-chat">+ New chat</button>
+    <div class="group-title">History</div>
+    <ul id="history"></ul>
+  </aside>
+
+  <main id="center">
+    <header id="center-head">
+      <button id="open-left" class="icon" title="Show sidebar" hidden>»</button>
+      <h1 id="view-title"></h1>
+      <span id="replay-controls" hidden><button id="show-all">Show all</button></span>
+      <span class="spacer"></span>
+      <span id="report-langs" hidden><button data-lang="en">English</button><button data-lang="zh-TW">繁體中文</button></span>
+      <button id="open-right" class="icon" title="Show files" hidden>Files «</button>
+    </header>
+
+    <section id="view-project" class="view markdown" hidden></section>
+    <section id="view-report" class="view" hidden>
+      <iframe id="report-frame" title="Report"></iframe>
+      <p id="no-report" class="empty" hidden></p>
+    </section>
+    <section id="view-case" class="view" hidden>
+      <div id="turns"></div>
+      <form id="composer">
+        <span id="q-image-name"></span>
+        <label class="btn attach" title="Attach an image (search by image)">🖼<input id="q-image" type="file" accept="image/*" hidden></label>
+        <input id="q-text" type="text" placeholder="Ask about this session's documents…" autocomplete="off">
+        <button type="submit" class="send">Send</button>
+      </form>
+    </section>
+  </main>
+
+  <aside id="right" hidden>
+    <div class="side-head">
+      <span>Files</span>
+      <button id="collapse-right" class="icon" title="Collapse files">»</button>
+    </div>
+    <ul id="files"></ul>
+    <div id="dropzone">
+      <p>Drop PDF or HTML here</p>
+      <label class="btn">Browse<input id="upload" type="file" accept=".pdf,.html,.htm" multiple hidden></label>
+      <button id="add-url" class="btn">+ URL</button>
+    </div>
+  </aside>
+</div>
 <div id="lightbox" hidden><img alt=""></div>
+<script src="/static/vendor/marked.umd.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+<script src="/static/vendor/mermaid.min.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

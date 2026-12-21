@@ -51,7 +51,11 @@ def test_store_migrates_old_files_table(tmp_path):
       INSERT INTO cases VALUES (1, 'old', 'eval', 0);
       INSERT INTO files VALUES (1, 1, 'a.pdf', 'pdf', 'upload', 15, 1000, 0);
     """)
+    saved = tmp_path / "b.pdf"
+    saved.write_bytes(b"x" * 1234)
+    db.execute("INSERT INTO files VALUES (2, 1, 'b.pdf', 'pdf', ?, 3, 500, 0)", (str(saved),))
     db.commit()
     db.close()
     rows = Store(tmp_path / "old.db").list_files(1)
-    assert [(r["name"], r["status"], r["pages"]) for r in rows] == [("a.pdf", "ready", 15)]
+    assert [(r["name"], r["status"], r["pages"], r["size_bytes"]) for r in rows] == [
+        ("a.pdf", "ready", 15, None), ("b.pdf", "ready", 3, 1234)]
