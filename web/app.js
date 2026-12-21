@@ -126,12 +126,6 @@ async function openProject() {
   showView("project", "multi-rag-lab");
   const el = $("#view-project");
   renderMarkdown(el, await source.readme());
-  const blocks = [...el.querySelectorAll("code.language-mermaid")];
-  for (const code of blocks) {
-    const div = h("div", { class: "mermaid" }, code.textContent);
-    code.parentElement.replaceWith(div);
-  }
-  if (blocks.length) mermaid.run({ nodes: el.querySelectorAll(".mermaid") });
 }
 
 async function openReport(lang = "en") {
@@ -380,7 +374,6 @@ function route() {
 }
 
 function init() {
-  mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict" });
   $("#collapse-left").onclick = () => setPanel("left", false);
   $("#open-left").onclick = () => setPanel("left", true);
   $("#collapse-right").onclick = () => setPanel("right", false);

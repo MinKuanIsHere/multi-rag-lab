@@ -2,7 +2,13 @@ import re
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent.parent / "web"
-VENDOR = ("marked.umd.js", "purify.min.js", "mermaid.min.js")
+VENDOR = ("marked.umd.js", "purify.min.js")
+
+
+def test_no_mermaid():
+    for name in ("index.html", "app.js"):
+        assert "mermaid" not in (WEB / name).read_text(), name
+    assert not (WEB / "vendor" / "mermaid.min.js").exists()
 
 
 def test_ui_copy_is_english():

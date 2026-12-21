@@ -73,13 +73,18 @@ T = {
         "h_methods": "2 Methods", "h_sys": "2.1 System", "h_data": "2.2 Dataset", "h_design": "2.3 Design and procedure",
         "h_measures": "2.4 Measures", "h_settings": "2.5 Experimental settings",
         "h_repro": "2.6 Software and reproducibility",
-        "sys": "Figure 1 shows the system. PDFs are rendered to one image per page with PixelRAG {pixelrag} and their "
+        "sys": "Figure 1 shows the system, Figure 2 how the three methods differ step by step, and Figure 3 the "
+               "ingest pipeline. PDFs are rendered to one image per page with PixelRAG {pixelrag} and their "
                "text is extracted per page. Text chunks are embedded with bge-m3 {bgem3}, page images with a "
                "multimodal embedding model, and both are stored in per-document FAISS indices {faiss}. Text RAG "
                "searches chunks and maps them to pages; image RAG searches page images (query images are embedded "
                "directly); mixed RAG fuses both page rankings with RRF {rrf}. Every model call goes through a LiteLLM "
                "proxy {litellm}, which records tokens and latency.",
         "fig_arch": "System architecture. All model calls pass through the LiteLLM proxy.",
+        "fig_methods": "How the three methods differ: what is embedded and retrieved at each step, and which model "
+                       "does it.",
+        "fig_ingest": "Ingest pipeline. Page metadata (file, page number) is stored with every page; the vectors "
+                      "carry none.",
         "data": "Text questions come from MMLongBench-Doc {mmlb}: answerable, single-evidence-page questions on "
                 "documents of at most 20 pages, two with chart/table/figure evidence and two pure-text. Image-only "
                 "questions use the largest embedded picture on an evidence page as the query; text+image questions "
@@ -156,8 +161,10 @@ T = {
                ("RQ2", "各方法在延遲與 token 上的成本為何？")],
         "h_methods": "2 Methods（方法）", "h_sys": "2.1 系統", "h_data": "2.2 資料集", "h_design": "2.3 設計與流程",
         "h_measures": "2.4 指標", "h_settings": "2.5 實驗設定", "h_repro": "2.6 軟體與可重現性",
-        "sys": "系統如 Figure 1。PDF 以 PixelRAG {pixelrag} 渲染成每頁一張圖，並逐頁抽出文字。文字 chunk 以 bge-m3 {bgem3} 做 embedding，頁面圖片以多模態 embedding 模型處理，兩者分別存入每份文件自己的 FAISS 索引 {faiss}。文字 RAG 檢索 chunk 再對應到頁面；圖片 RAG 檢索頁面圖片（查詢圖片直接做 embedding）；混合 RAG 以 RRF {rrf} 融合兩份頁面排名。所有模型呼叫都經過 LiteLLM proxy {litellm}，記錄 token 與延遲。",
+        "sys": "系統如 Figure 1，三種方法在各步驟的差異如 Figure 2，ingest 流程如 Figure 3。PDF 以 PixelRAG {pixelrag} 渲染成每頁一張圖，並逐頁抽出文字。文字 chunk 以 bge-m3 {bgem3} 做 embedding，頁面圖片以多模態 embedding 模型處理，兩者分別存入每份文件自己的 FAISS 索引 {faiss}。文字 RAG 檢索 chunk 再對應到頁面；圖片 RAG 檢索頁面圖片（查詢圖片直接做 embedding）；混合 RAG 以 RRF {rrf} 融合兩份頁面排名。所有模型呼叫都經過 LiteLLM proxy {litellm}，記錄 token 與延遲。",
         "fig_arch": "系統架構。所有模型呼叫都經過 LiteLLM proxy。",
+        "fig_methods": "三種方法的差異：每一步 embedding 與檢索的內容，以及使用的模型。",
+        "fig_ingest": "Ingest 流程。每一頁都存有頁面 metadata（檔案、頁碼），但向量本身不含頁碼。",
         "data": "文字題取自 MMLongBench-Doc {mmlb}：可回答、證據只在單一頁、文件不超過 20 頁的題目，其中兩題證據為圖表、兩題為純文字。純圖片題以證據頁上最大的內嵌圖片作為查詢；文字＋圖片題將圖表題與該圖片配對（Table 2）。",
         "data_caption": "文件與題目。",
         "design": "每份文件只 ingest 一次，成為獨立的 case；每一題是一個 turn，三種方法以相同的生成模型、prompt 模板與 k 同時執行。整套題目共跑 {r} 輪；準確度取第 1 輪（temperature 0），延遲與 token 取所有輪次的中位數。",
@@ -299,7 +306,9 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
         return {m: [(acc[(m, x)][key][idx] if idx is not None else acc[(m, x)][key]) if (m, x) in acc else None
                     for x in types] for m in METHODS}
 
-    fig_arch = d.figure(t["fig_arch"], figures.architecture_svg())
+    fig_arch = d.figure(t["fig_arch"], figures.system_svg())
+    fig_methods = d.figure(t["fig_methods"], figures.methods_svg(models))
+    fig_ingest = d.figure(t["fig_ingest"], figures.ingest_svg())
     fig_hit = d.figure(t["fig_hit"], figures.bar_chart(types, series("hit", 0), y_label="Hit@1", y_max=1.0))
     fig_mrr = d.figure(t["fig_mrr"], figures.bar_chart(types, series("mrr"), y_label="MRR", y_max=1.0))
     fig_score = d.figure(t["fig_score"], figures.bar_chart(types, series("score"), y_label="Answer score", y_max=1.0))
@@ -369,7 +378,7 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h2>{t['abstract']}</h2><div class="abstract">{abstract}<p>{t['keywords']}</p></div>
 <h2>{t['h_intro']}</h2><p>{d.fill(t['intro'])}</p>{rq}
 <h2>{t['h_methods']}</h2>
-<h3>{t['h_sys']}</h3><p>{d.fill(t['sys'])}</p>{fig_arch}
+<h3>{t['h_sys']}</h3><p>{d.fill(t['sys'])}</p>{fig_arch}{fig_methods}{fig_ingest}
 <h3>{t['h_data']}</h3><p>{d.fill(t['data'])}</p>{data_table}
 <h3>{t['h_design']}</h3><p>{t['design'].format(r=rounds)}</p>
 <h3>{t['h_measures']}</h3><p>{d.fill(t['measures'])}</p>

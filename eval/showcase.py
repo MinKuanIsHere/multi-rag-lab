@@ -52,7 +52,7 @@ def build_showcase(store: Store, eval_dir: Path, readme: str) -> str:
     page = (WEB_DIR / "index.html").read_text()
     page = page.replace('<link rel="stylesheet" href="/static/style.css">',
                         f"<style>\n{(WEB_DIR / 'style.css').read_text()}\n</style>")
-    for name in ("marked.umd.js", "purify.min.js", "mermaid.min.js"):
+    for name in ("marked.umd.js", "purify.min.js"):
         page = page.replace(f'<script src="/static/vendor/{name}"></script>',
                             f"<script>\n{(WEB_DIR / 'vendor' / name).read_text()}\n</script>")
     page = page.replace('<script src="/static/app.js"></script>',

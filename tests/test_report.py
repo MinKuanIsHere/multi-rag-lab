@@ -68,6 +68,11 @@ def test_models_table():
         assert word not in html
 
 
+def test_report_has_three_diagrams():
+    titles = re.findall(r"<svg[^>]*><title>([^<]+)</title>", _report())
+    assert titles[:3] == ["System architecture", "How the three methods differ", "Ingest pipeline"]
+
+
 def test_models_table_follows_env():
     html = _report(models=model_specs({"GEN_MODEL": "openai/other-gen"}))
     table = re.search(r"Table 3\.</b>.*?</table>", html, re.S).group(0)
