@@ -1,11 +1,23 @@
 services:
   rag-api:
     build: .
+    image: multi-rag-lab:dev
     env_file: .env
     volumes:
       - ./:/app
     ports:
       - "8000:8000"
+    depends_on:
+      - litellm
+
+  mcp:
+    image: multi-rag-lab:dev  # same image as rag-api; built by that service
+    env_file: .env
+    volumes:
+      - ./:/app
+    command: ["python", "-m", "rag_api.mcp_server"]
+    ports:
+      - "8001:8001"
     depends_on:
       - litellm
 
