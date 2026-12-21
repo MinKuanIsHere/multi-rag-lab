@@ -1,0 +1,28 @@
+model_list:
+  - model_name: gen
+    litellm_params:
+      model: openai/Qwen4-35B-A3B
+      api_base: os.environ/LLM_API_BASE
+      api_key: os.environ/LLM_API_KEY
+  - model_name: judge
+    litellm_params:
+      model: openai/gpt-oss-120b
+      api_base: os.environ/LLM_API_BASE
+      api_key: os.environ/LLM_API_KEY
+  - model_name: text-embed
+    litellm_params:
+      model: openai/bge-m3
+      api_base: os.environ/LLM_API_BASE
+      api_key: os.environ/LLM_API_KEY
+  - model_name: img-embed
+    litellm_params:
+      model: openrouter/mongodb/voyage-multimodal-3.5
+      api_key: os.environ/OPENROUTER_API_KEY
+
+litellm_settings:
+  drop_params: false
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  store_prompts_in_spend_logs: true
