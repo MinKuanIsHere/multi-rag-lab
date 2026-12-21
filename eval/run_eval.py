@@ -6,11 +6,13 @@ Writes data/eval/results.jsonl and data/eval/ingest.json.
 import argparse
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import httpx
 
 from rag_api.gateway import Gateway
+from rag_api.pipelines import IMAGE_ONLY_QUESTION
 
 from .mmlb_score import eval_score, extract_answer
 
@@ -48,12 +50,22 @@ async def _ask(client: httpx.AsyncClient, case_id: int, row: dict) -> tuple[int,
     return turn_id, events
 
 
+def case_title(n: int, doc_id: str) -> str:
+    return f"case_{n:02d}_{re.sub(r'[^a-z0-9]+', '-', Path(doc_id).stem.lower()).strip('-')[:24]}"
+
+
 def _summarise(events: list[dict], method: str) -> dict:
     mine = [e for e in events if e["method"] == method]
-    retrieval = next((e for e in mine if e["type"] == "retrieval"), {"pages": []})
+    stages = {e.get("stage", "retrieve"): e for e in mine if e["type"] == "retrieval"}
+    final = stages.get("rerank") or (list(stages.values())[-1] if stages else {"pages": []})
+    page_ref = stages.get("page_ref", {"pages": [], "refs": []})
     done = next(e for e in mine if e["type"] == "done")
     error = next((e["message"] for e in mine if e["type"] == "error"), None)
-    return {"ranked_page_nos": [p["page_no"] for p in retrieval["pages"]],
+    return {"ranked_page_nos": [p["page_no"] for p in final["pages"]],
+            "stage_rankings": {s: [p["page_no"] for p in e["pages"]] for s, e in stages.items()},
+            # referenced pages are prepended, so they lead the page_ref stage
+            "page_refs": [p["page_no"] for p in page_ref["pages"][:len(page_ref.get("refs", []))]],
+            "rerank_fallback": any(e["type"] == "rerank_fallback" for e in mine),
             "answer": "".join(e["delta"] for e in mine if e["type"] == "token"),
             "step_ms": {e["step"]: e["ms"] for e in mine if e["type"] == "step_end"},
             "total_ms": done["total_ms"], "tokens_in": done["tokens"]["in"], "tokens_out": done["tokens"]["out"],
@@ -66,9 +78,8 @@ async def main(base: str, rounds: int) -> None:
     gw = Gateway.default()
     results, ingest_ms, cases = [], {}, {}
     async with httpx.AsyncClient(base_url=base, timeout=TIMEOUT) as client:
-        for doc in docs:
-            case_id = (await client.post("/cases", json={"title": f"eval-{Path(doc).stem[:40]}",
-                                                         "source": "eval"})).json()["id"]
+        for n, doc in enumerate(docs, 1):
+            case_id = (await client.post("/cases", json={"title": case_title(n, doc), "source": "eval"})).json()["id"]
             row = await upload_and_wait(client, case_id, OUT / "docs" / doc)
             if row["status"] != "ready":
                 raise RuntimeError(f"ingest of {doc} failed: {row['error']}")
@@ -80,9 +91,10 @@ async def main(base: str, rounds: int) -> None:
                 turn_id, events = await _ask(client, cases[row["doc_id"]], row)
                 for method in ("text", "image", "mix"):
                     r = {"round": rnd, "id": row["id"], "input_type": row["input_type"], "method": method,
-                         "case_id": cases[row["doc_id"]], "turn_id": turn_id, **_summarise(events, method), "score": None}
+                         "pair": row.get("pair"), "case_id": cases[row["doc_id"]], "turn_id": turn_id,
+                         **_summarise(events, method), "score": None}
                     if rnd == 1 and row.get("answer") is not None and not r["error"]:
-                        pred = await extract_answer(gw, row["question"], r["answer"])
+                        pred = await extract_answer(gw, row["question"] or IMAGE_ONLY_QUESTION, r["answer"])
                         r["pred"], r["score"] = pred, eval_score(row["answer"], pred, row["answer_format"])
                     results.append(r)
                 hits = {m: next(x for x in results[-3:] if x["method"] == m)["ranked_page_nos"][:3] for m in ("text", "image", "mix")}

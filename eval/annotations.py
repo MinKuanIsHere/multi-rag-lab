@@ -16,6 +16,9 @@ def load_annotations(eval_dir: Path) -> dict[int, dict]:
         ann = out.setdefault(r["turn_id"], {"round": r["round"], "id": r["id"], "input_type": g["input_type"],
                                             "gold_pages": g["gold_pages"], "reference": g.get("answer"),
                                             "methods": {}})
-        rank = next((i for i, p in enumerate(r["ranked_page_nos"], 1) if p in g["gold_pages"]), None)
-        ann["methods"][r["method"]] = {"rank": rank, "score": r.get("score"), "pred": r.get("pred")}
+        rank = lambda ranked: next((i for i, p in enumerate(ranked, 1) if p in g["gold_pages"]), None)  # noqa: E731
+        retrieve = r.get("stage_rankings", {}).get("retrieve")  # absent in results from before v4
+        ann["methods"][r["method"]] = {"rank": rank(r["ranked_page_nos"]), "score": r.get("score"),
+                                       "pred": r.get("pred"),
+                                       "retrieval_rank": rank(retrieve) if retrieve is not None else None}
     return out

@@ -162,6 +162,7 @@ function turnView(turn) {
     return h("div", { class: "col", "data-method": m }, h("h3", {}, label), col.steps, col.outcome, col.thumbs,
              col.answer, col.score, col.totals);
   });
+  const inputType = turn.query_text && turn.query_image_url ? "text-image" : turn.query_image_url ? "image" : "text";
   const img = turn.query_image_url
     ? h("img", { src: turn.query_image_url, alt: "query image", onclick: () => lightbox(turn.query_image_url) }) : null;
   const gt = ev ? h("div", { class: "gt" }, h("b", {}, "Ground truth: "),
@@ -170,7 +171,7 @@ function turnView(turn) {
     : null;
   const el = h("div", { class: "turn" },
     h("div", { class: "question" }, h("span", { class: "when" }, fmtTime(turn.created_at)),
-      turn.query_text ? h("span", { class: "q" }, turn.query_text) : null, img),
+      turn.query_text ? h("span", { class: "q" }, turn.query_text) : null, img, h("span", { class: "tag" }, inputType)),
     gt, h("div", { class: "cols" }, columns));
 
   if (ev) {
@@ -178,7 +179,9 @@ function turnView(turn) {
       const r = ev.methods[m];
       if (!r) continue;
       cols[m].outcome.className = `outcome ${r.rank ? "good" : "bad"}`;
-      cols[m].outcome.textContent = r.rank ? `✓ gold at rank ${r.rank}` : "× gold not in top 5";
+      const before = r.retrieval_rank !== undefined && r.retrieval_rank !== r.rank
+        ? ` (retrieval: ${r.retrieval_rank ?? "not in top 5"})` : "";
+      cols[m].outcome.textContent = (r.rank ? `✓ gold at rank ${r.rank}` : "× gold not in top 5") + before;
       if (r.score != null) cols[m].score.textContent = `answer score ${r.score.toFixed(2)} · extracted: ${r.pred ?? "—"}`;
     }
   }
@@ -200,12 +203,16 @@ function turnView(turn) {
       const li = col.stepEls[e.step];
       li.firstChild.textContent = `✓ ${e.step}`;
       li.lastChild.textContent = fmtMs(e.ms);
-    } else if (e.type === "retrieval") {
+    } else if (e.type === "retrieval") {  // one event per stage; the latest stage is what the method uses
       const gold = ev ? ev.gold_pages : [];
+      if (e.refs) col.refs = new Set(e.refs);
       col.thumbs.replaceChildren(...e.pages.map((p) =>
-        h("div", { class: `thumb${gold.includes(p.page_no) ? " gold" : ""}`, title: `score ${p.score}`,
-                   onclick: () => lightbox(p.thumb) },
-          h("img", { src: p.thumb, alt: `p.${p.page_no}`, loading: "lazy" }), `p.${p.page_no}`)));
+        h("div", { class: `thumb${gold.includes(p.page_no) ? " gold" : ""}`,
+                   title: p.score != null ? `score ${p.score}` : `p.${p.page_no}`, onclick: () => lightbox(p.thumb) },
+          h("img", { src: p.thumb, alt: `p.${p.page_no}`, loading: "lazy" }), `p.${p.page_no}`,
+          col.refs && col.refs.has(p.page_id) ? h("span", { class: "ref" }, "page ref") : null)));
+    } else if (e.type === "rerank_fallback") {
+      col.steps.append(h("li", { class: "muted" }, h("span", {}, "rerank fell back to retrieval order"), h("span", {}, "")));
     } else if (e.type === "token") {
       col.text += e.delta;
       if (!col.pending) col.pending = setTimeout(() => flush(col), 100);

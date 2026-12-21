@@ -32,6 +32,7 @@ def _fixture(store, tmp_path):
         {"id": "g01", "input_type": "text", "doc_id": "doc.pdf", "question": "q?", "gold_pages": [2], "answer": "42"}) + "\n")
     (eval_dir / "results.jsonl").write_text("".join(json.dumps(
         {"round": 1, "id": "g01", "method": m, "turn_id": turn, "case_id": case, "ranked_page_nos": [2],
+         "stage_rankings": {"retrieve": [1, 2], "rerank": [2]},
          "score": 1.0, "pred": "42"}) + "\n" for m in ("text", "image", "mix")))
     (eval_dir / "report.html").write_text("<html><body>English report</body></html>")
     (eval_dir / "report.zh-TW.html").write_text("<html><body>zh report</body></html>")
@@ -63,6 +64,7 @@ def test_ground_truth_embedded(store, tmp_path):
     turn = _data(_fixture(store, tmp_path))["cases"][0]["turns"][0]["turn"]
     assert turn["eval"]["gold_pages"] == [2]
     assert turn["eval"]["methods"]["image"]["rank"] == 1
+    assert turn["eval"]["methods"]["image"]["retrieval_rank"] == 2 and turn["eval"]["input_type"] == "text"
     assert turn["query_image_url"].startswith("data:image/jpeg;base64,")
 
 

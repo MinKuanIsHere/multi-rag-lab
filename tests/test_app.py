@@ -365,6 +365,6 @@ async def test_eval_annotations_attached_round_one_only(client, store, tmp_path,
     assert [t["turn"]["id"] for t in detail["turns"]] == [t1]
     ev = detail["turns"][0]["turn"]["eval"]
     assert ev["gold_pages"] == [2] and ev["reference"] == "42"
-    assert ev["methods"]["text"] == {"rank": 2, "score": 0.5, "pred": "42"}
+    assert ev["methods"]["text"] == {"rank": 2, "score": 0.5, "pred": "42", "retrieval_rank": None}  # v3 rows: no stages
     live = (await client.get(f"/cases/{live_case}")).json()
     assert [t["turn"]["id"] for t in live["turns"]] == [live_turn] and "eval" not in live["turns"][0]["turn"]

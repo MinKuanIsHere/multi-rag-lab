@@ -32,6 +32,12 @@ def test_theme_toggle_present():
     assert 'id="theme-toggle"' in (WEB / "index.html").read_text()
 
 
+def test_input_type_tag_and_stage_copy():
+    app = (WEB / "app.js").read_text()
+    for copy in ('"text-image"', "retrieval: ", "page ref", "rerank fell back"):
+        assert copy in app, copy
+
+
 def test_no_mermaid():
     for name in ("index.html", "app.js"):
         assert "mermaid" not in (WEB / name).read_text(), name

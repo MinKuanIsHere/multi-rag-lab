@@ -22,6 +22,11 @@ def test_printed_labels_spread():
     assert printed_labels("no numbers at all\njust words") == []
 
 
+def test_section_heading_is_not_a_label():
+    assert printed_labels("1 Introduction\nbody text\nmore body\nand more\nfinal words\nlast line") == []
+    assert printed_labels("12\nbody text\nmore\nmore\nmore\nend") == [12]  # a header line that is only a number
+
+
 def _page(pid, file_id, no, text=""):
     return {"id": pid, "file_id": file_id, "page_no": no, "text": text}
 

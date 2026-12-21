@@ -100,6 +100,8 @@ nav { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
 .thumb { text-align: center; font-size: 11px; color: var(--muted); cursor: zoom-in; }
 .thumb img { width: 60px; height: 78px; object-fit: cover; object-position: top; border: 2px solid var(--btn-line); border-radius: 5px; display: block; background: #fff; }
 .thumb.gold img { border-color: var(--good); }
+.thumb .ref { display: block; font-size: 10px; color: var(--link); }
+.steps li.muted { color: var(--muted); font-style: italic; }
 .answer { word-break: break-word; font-size: 13.5px; }
 .answer p { margin: 0 0 6px; }
 .answer pre { white-space: pre-wrap; }

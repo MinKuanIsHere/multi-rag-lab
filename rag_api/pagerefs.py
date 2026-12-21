@@ -27,14 +27,14 @@ def page_refs(text: str | None) -> list[int]:
 
 
 def printed_labels(page_text: str) -> list[int]:
-    """Integers that start or end one of the first three or last three non-empty lines (headers and footers)."""
+    """Page numbers in the running header (last token of the first line) or footer (first or last token of the last
+    line; a two-page spread has both). Not the first token of the first line: usually a heading ("1 Introduction").
+    shortcut: a heuristic on pdftotext layout; PDF /PageLabels would be exact if a PDF library is ever added."""
     lines = [line.split() for line in page_text.splitlines() if line.strip()]
-    labels = []
-    for tokens in lines[:3] + lines[-3:]:
-        for token in (tokens[0], tokens[-1]):
-            if token.isdigit():
-                labels.append(int(token))
-    return list(dict.fromkeys(labels))
+    if not lines:
+        return []
+    candidates = [lines[0][-1], lines[-1][0], lines[-1][-1]]
+    return list(dict.fromkeys(int(tok) for tok in candidates if tok.isdigit()))
 
 
 def referenced_pages(pages: list[dict], files: dict[int, str], refs: list[int]) -> list[int]:
