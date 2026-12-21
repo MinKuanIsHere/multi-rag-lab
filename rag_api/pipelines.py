@@ -40,6 +40,21 @@ def rrf(rankings: list[list[int]], k: int = config.RRF_K) -> list[int]:
     return sorted(scores, key=lambda item: (-scores[item], order[item]))
 
 
+def fuse(text_rank: list[int], image_rank: list[int], textless: set[int], k: int = config.RRF_K) -> list[int]:
+    """RRF, except that a page with no text layer is not penalised for missing from the text ranking:
+    its text term is imputed from its image rank."""
+    imputed = {p for p in image_rank if p in textless and p not in text_rank}
+    scores: dict[int, float] = {}
+    for ranking in (text_rank, image_rank):
+        for rank, page in enumerate(ranking, 1):
+            scores[page] = scores.get(page, 0.0) + 1.0 / (k + rank)
+    for rank, page in enumerate(image_rank, 1):
+        if page in imputed:
+            scores[page] += 1.0 / (k + rank)
+    order = {p: i for i, p in enumerate(dict.fromkeys(text_rank + image_rank))}
+    return sorted(scores, key=lambda p: (-scores[p], order[p]))
+
+
 def _image_part(path: Path | str) -> dict:
     return {"type": "image_url", "image_url": {"url": image_data_url(Path(path))}}
 

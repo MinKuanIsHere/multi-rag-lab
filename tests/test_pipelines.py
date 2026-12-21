@@ -39,6 +39,12 @@ def _steps(events, method):
     return [e["step"] for e in events if e["method"] == method and e["type"] == "step_start"]
 
 
+def test_fuse_imputes_textless():
+    from rag_api.pipelines import fuse
+    assert fuse([1, 2], [3, 1], {3})[0] == 3
+    assert fuse([1, 2], [3, 1], set()) == rrf([[1, 2], [3, 1]])
+
+
 def test_rrf_values():
     assert rrf([[1, 2, 3], [3, 1]]) == [1, 3, 2]
 
