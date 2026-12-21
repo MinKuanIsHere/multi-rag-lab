@@ -38,6 +38,20 @@ Order: title; byline "MinKuanIsHere · Experiment run <date> (UTC) · Personal e
 - Models table has no developer or origin columns. Access: Qwen4-35B-A3B (generation), gpt-oss-120b (judge), bge-m3 (text embedding): "H100 with vLLM"; voyage-multimodal-3.5 (image embedding): "OpenRouter API". The provider of the H100 endpoint is never named.
 - English `report.html` and Traditional Chinese `report.zh-TW.html`, same content and figures.
 
+### Evaluation cases show ground truth and correctness
+
+- In evaluation cases only, each question shows a **Ground truth** box: gold page(s) and the reference answer (image-only questions: gold page only).
+- Each column shows its retrieval outcome ("gold at rank N ✓" or "gold not in top 5 ✗"), a green border on the gold page thumbnail, and the answer score with the judge-extracted short answer.
+- Data comes from `data/eval/results.jsonl` + `goldset.jsonl`, matched by `turn_id`; no extra labelling.
+- Evaluation cases show **round 1 only**; rounds 2–3 exist only for latency medians and are hidden in the UI.
+- Live (user-created) sessions show none of this.
+
+### Read-only showcase for GitHub Pages (single HTML file)
+
+- `python -m eval.showcase` builds **one self-contained file** `docs/index.html` from the same frontend code in a static mode: README (project page), both reports, and the three evaluation cases (round 1, with ground truth), with page thumbnails and query images embedded as low-resolution data URIs. Personal live sessions are not included.
+- Same layout; composer, uploads, + URL and New chat are disabled, and a banner reads "Read-only showcase — live chat runs locally (see Quick start)". Opening a case replays it with recorded timing ("Show all" skips).
+- Expected size 5–8 MB (mermaid ~3 MB plus thumbnails). Thumbnails come from MMLongBench PDFs (CC BY-NC 4.0): published non-commercially with attribution shown in the showcase; the PDFs themselves are still never committed.
+
 ### Frontend libraries
 
 Vendored into `web/vendor/` so pages work offline: marked (markdown), DOMPurify (sanitising rendered HTML), mermaid (diagram).
@@ -50,4 +64,4 @@ Vendored into `web/vendor/` so pages work offline: marked (markdown), DOMPurify 
 
 ## Out of scope
 
-Image or table detection in PDFs, static case export, changing the RRF method.
+Image or table detection in PDFs, per-case export buttons, live chat in the showcase, changing the RRF method.

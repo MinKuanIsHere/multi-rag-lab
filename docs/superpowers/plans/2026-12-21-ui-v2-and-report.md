@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the v0.1 UI with an Open WebUI-like three-pane app (project page, academic report, chat sessions with a per-session file panel) and rewrite the evaluation report in academic format with verified citations and SVG figures.
+**Goal:** Replace the v0.1 UI with an Open WebUI-like three-pane app (project page, academic report, chat sessions with a per-session file panel, ground truth in evaluation cases), rewrite the evaluation report in academic format with verified citations and SVG figures, and build a read-only single-file showcase for GitHub Pages.
 
 **Architecture:** Backend gains background ingest with per-file status/progress, auto session titles, and endpoints serving README and the generated reports; the static export is removed. The report generator becomes an academic document builder (en + zh-TW) with inline SVG charts. The frontend is rewritten as one dark single-page app with collapsible sidebars, using vendored marked, DOMPurify and mermaid.
 
@@ -28,6 +28,7 @@
 3. **Render failure after the synchronous checks pass** (e.g. pdf2image error) → the file stays listed as `failed` with its error and contributes no pages; deleting it removes it. Test in Task 1.
 4. **Answer text containing HTML/script** → rendered markdown is passed through `DOMPurify.sanitize` before insertion; no raw `innerHTML` of model output anywhere. Test (static check) in Task 3.
 5. **Report page before any evaluation exists** → `GET /report` is 404 and the UI shows "No report yet — run the evaluation (see Quick start)". Test in Task 1 (API) and Task 3 (copy present).
+6. **Showcase opened from GitHub Pages or a local file** → no request to `/cases`, `/readme`, `/report` or any other server path; everything comes from the embedded data. Test in Task 5.
 
 ---
 
@@ -42,6 +43,9 @@ rag_api/export.py     # keeps case_detail only (export_case removed)
 eval/report.py        # academic report builder (en, zh-TW) + svg charts
 eval/figures.py       # inline SVG chart helpers (bar charts)
 eval/references.py    # verified reference list + BibTeX
+eval/annotations.py   # turn_id -> round, gold, per-method rank/score (from results.jsonl + goldset.jsonl)
+eval/showcase.py      # builds docs/index.html (single self-contained file)
+docs/index.html       # committed build output for GitHub Pages
 web/index.html, web/app.js, web/style.css   # rewritten SPA
 web/vendor/{marked.min.js, purify.min.js, mermaid.min.js}
 tests/test_app.py, tests/test_store.py, tests/test_report.py, tests/test_web.py (renamed from export UI checks)
@@ -70,6 +74,8 @@ README.md, README.zh-TW.md
   - `GET /readme` → `README.md` as `text/markdown`; `GET /report` and `GET /report.zh-TW` → `data/eval/report.html` / `report.zh-TW.html` as HTML, 404 `no report yet` if missing.
   - `GET /cases/{id}/export` and `export_case` removed.
   - App startup calls `store.mark_interrupted_ingests()`.
+  - Evaluation annotations (`eval/annotations.py`): `load_annotations(eval_dir: Path) -> dict[int, dict]` keyed by `turn_id`, value `{"round": int, "gold_pages": [int], "reference": str | None, "methods": {m: {"rank": int | None, "score": float | None, "pred": str | None}}}`; `rank` = 1-based position of the first gold page in `ranked_page_nos` or None. Missing files → `{}`.
+  - `case_detail` (used by `GET /cases/{id}`) attaches `turn["eval"] = annotation` for turns found in the annotations and **drops turns whose annotation round > 1**. Live turns have no `eval` key.
 
 - [ ] **Step 1: Write failing tests** (adapt `tests/test_app.py` helpers to wait for `status == "ready"` by polling `GET /cases/{id}/files`):
   - `test_upload_returns_202_then_ready`: upload 2-page PDF → 202; poll → `status == "ready"`, `pages == 2`, `size_bytes == len(pdf bytes)`, `progress is None`.
@@ -80,6 +86,7 @@ README.md, README.zh-TW.md
   - `test_corrupt_pdf_is_400_without_file_row` and `test_upload_too_many_pages_is_413` keep their current assertions (synchronous).
   - `test_session_title_from_first_question` and `test_session_title_from_first_file`.
   - `test_readme_and_report_endpoints` (Review Focus 5): `/readme` returns text starting `# multi-rag-lab`; `/report` 404 `no report yet` when `data/eval/report.html` is missing (monkeypatch the path to tmp), 200 HTML when present.
+  - `test_eval_annotations_attached_round_one_only`: write a tiny `results.jsonl` (turn 1 round 1, turn 2 round 2, ranks `[4, 2]` with gold `[2]`, score 0.5) and `goldset.jsonl` into a tmp eval dir → `GET /cases/{id}` shows turn 1 with `eval.methods.text.rank == 2`, `eval.reference`, and no turn 2; a live turn in another case has no `eval`.
   - `test_store_migrates_old_files_table`: create a DB with the v0.1 `files` schema and a row, open `Store` → row still listed with `status == "ready"`.
   - Delete `tests/test_export.py` export tests; keep `test_ui_copy_is_english` (moved to `tests/test_web.py` in Task 3).
 - [ ] **Step 2:** Run `docker compose run --rm --no-deps rag-api pytest -q tests/test_app.py tests/test_store.py` → new tests FAIL.
@@ -123,21 +130,47 @@ README.md, README.zh-TW.md
 
 **Behaviour** (design doc "Layout"): dark theme; left sidebar (collapse button, items `multi-rag-lab`, `Report`, `+ New chat`, `History` list with `eval` tags, active highlight); centre views selected by hash `#project`, `#report`, `#case=<id>`; right sidebar (collapse button) only in case view, listing files with name, size (KB/MB), pages, ingest time, status (spinner + progress text while `ingesting`, red error when `failed`), delete `×`, upload button + drag-and-drop zone (PDF/HTML), `+ URL`; polls `GET /cases/{id}/files` every 1 s while any file is ingesting. Chat view: per turn a header with local timestamp `YYYY-MM-DD HH:mm` from `turn.created_at`, question text and query image thumbnail; three columns as today; answer rendered with `DOMPurify.sanitize(marked.parse(text))` (re-rendered on each token batch, throttled to 100 ms); composer with text box, image attach (image types only) and Send. Project view: `GET /readme` → markdown → sanitize → insert; ```mermaid blocks rendered with `mermaid.run`. Report view: `<iframe src="/report">` filling the centre, with a link "繁體中文" to `/report.zh-TW`; on 404 show "No report yet — run the evaluation (see Quick start)."
 
+Evaluation turns (`turn.eval` present): a **Ground truth** box under the question (gold pages; reference answer when not null); per column a line "gold at rank N ✓" (green) or "gold not in top 5 ✗" (red), the gold thumbnail with a green border, and "answer score 0.62 · extracted: …" when `score` is not null.
+
+Static mode: all data access goes through one `source` object with `listCases()`, `getCase(id)`, `getFiles(id)`, `readme()`, `report(lang)`. Live mode implements it with `fetch`; static mode reads `window.SHOWCASE` (embedded JSON). In static mode the composer, uploads, + URL, file delete and New chat are disabled (rendered with `disabled` and a tooltip), a top banner reads "Read-only showcase — live chat runs locally (see Quick start)", case view replays with recorded timing plus a "Show all" button, and the report iframe uses `srcdoc`.
+
 - [ ] **Step 1: Write failing tests** in `tests/test_web.py`:
   - `test_ui_copy_is_english` (moved; also covers new copy) — no CJK in `index.html`/`app.js` except the literal link text `繁體中文`, which the test allows explicitly.
   - `test_vendor_scripts_local`: `index.html` loads `/static/vendor/marked.min.js`, `/static/vendor/purify.min.js`, `/static/vendor/mermaid.min.js`; each file exists and is > 10 KB; no `http://`/`https://` script or stylesheet URLs.
   - `test_model_output_is_sanitized` (Review Focus 4): in `app.js`, every assignment to `.innerHTML` has `DOMPurify.sanitize(` on its right-hand side (regex over lines).
   - `test_no_report_copy_present` (Review Focus 5): `app.js` contains `No report yet`.
+  - `test_data_access_goes_through_source`: in `app.js`, `fetch(` appears only inside the live `source` implementation block (between markers `// live source start` / `// live source end`).
+  - `test_ground_truth_copy_present`: `app.js` contains `Ground truth`, `gold at rank`, `gold not in top 5`.
 - [ ] **Step 2:** `docker compose run --rm --no-deps rag-api pytest -q tests/test_web.py` → FAIL.
 - [ ] **Step 3:** Vendor the three libraries; implement the three web files.
 - [ ] **Step 4:** Same command → PASS; full suite → PASS; `node --check web/app.js`.
 - [ ] **Step 5: Manual check with screenshots** (pixelshot inside the running rag-api container against `http://localhost:8000`, viewport 1400): project view (README + rendered diagram), report view, an eval case (timestamps, markdown, right panel with sizes/pages/times), collapsed left and right sidebars, a live upload showing progress. Fix what looks wrong.
 - [ ] **Step 6:** Commit `feat: Open WebUI-style frontend with project, report and session views`.
 
-### Task 4: README (en + zh-TW) and demo script
+### Task 4: Read-only single-file showcase
+
+**Files:**
+- Create: `eval/showcase.py`, `tests/test_showcase.py`, `docs/index.html` (build output, committed)
+
+**Interfaces:**
+- `build_showcase(store: Store, eval_dir: Path, readme: str) -> str` — reads `web/index.html`, inlines `style.css`, `app.js` and the three vendor scripts, and embeds `<script id="showcase-data" type="application/json">` (every `<` escaped as `\u003c`) with `{readme, report: {en, "zh-TW"}, cases: [case_detail(...) for eval cases only], files: {case_id: [...]}}`. Every `thumb` and `query_image_url` becomes a `data:image/jpeg;base64,…` (max width 400, JPEG quality 70). A small inline script sets `window.SHOWCASE` from that block before `app.js` runs.
+- CLI `python -m eval.showcase` writes `docs/index.html` and prints its size.
+
+- [ ] **Step 1: Write failing tests** in `tests/test_showcase.py` (fixture: store with one eval case + one live case, a tiny results/goldset, two page images):
+  - `test_single_file_no_server_paths` (Review Focus 6): output has no `src="/`, `href="/`, `src="http`, `<link rel="stylesheet" href=`; the embedded JSON has no `/cases/`, `/turns/`, `/readme`, `/report`.
+  - `test_only_eval_cases_included`: embedded cases are exactly the eval case; the live case's title does not appear.
+  - `test_ground_truth_embedded`: the eval turn carries `eval.gold_pages` and method ranks.
+  - `test_attribution_and_banner`: contains `CC BY-NC 4.0` and `Read-only showcase`.
+  - `test_size_reasonable`: output under 15 MB.
+- [ ] **Step 2:** `docker compose run --rm --no-deps rag-api pytest -q tests/test_showcase.py` → FAIL.
+- [ ] **Step 3:** Implement `eval/showcase.py`; add the attribution line to the static-mode banner area in `app.js`.
+- [ ] **Step 4:** Same command → PASS; full suite → PASS. Build `docs/index.html` from the real data; copy it outside the container's server and screenshot it with pixelshot as a local file (plain path, not `file://`): project view, report view, an eval case with ground truth; check disabled composer and banner. Record the file size.
+- [ ] **Step 5:** Commit `feat: read-only single-file showcase for GitHub Pages` (includes `docs/index.html`).
+
+### Task 5: README (en + zh-TW) and demo script
 
 **Files:** Modify `README.md`, `README.zh-TW.md`
 
-- [ ] **Step 1:** Update §5 Frontend (new layout sketch and behaviour), §2.2 components (no export), §9 acceptance (drop 12; add: collapsible sidebars; per-session file panel with size/pages/time/progress; timestamps; markdown answers; in-app project and report pages), Quick start (report viewing in-app at `#report`; remove export), Demo script (no export step; show Report page instead), and add **Results** with the headline numbers from `data/eval/results.jsonl` and the RRF finding, linking to the report. Mirror every change in `README.zh-TW.md`.
+- [ ] **Step 1:** Update §5 Frontend (new layout sketch and behaviour), §2.2 components (no export), §9 acceptance (drop 12; add: collapsible sidebars; per-session file panel with size/pages/time/progress; timestamps; markdown answers; in-app project and report pages), Quick start (report viewing in-app at `#report`; remove export), Demo script (no export step; show Report page instead), a **Showcase** section (`python -m eval.showcase` writes `docs/index.html`; publish with GitHub Pages → Settings → Pages → Deploy from a branch → `main`, folder `/docs`), and add **Results** with the headline numbers from `data/eval/results.jsonl` and the RRF finding, linking to the report. Mirror every change in `README.zh-TW.md`.
 - [ ] **Step 2:** `git grep -i` the repo for the provider name and for `Export HTML`/`export_case` → no matches.
 - [ ] **Step 3:** Full suite → PASS. Commit `docs: README and demo for UI v2 and results`.
