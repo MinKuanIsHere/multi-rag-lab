@@ -1,5 +1,6 @@
 import json
 import re
+from pathlib import Path
 
 import httpx
 from PIL import Image
@@ -43,6 +44,13 @@ async def test_export_is_self_contained(store, tmp_path, monkeypatch):
     assert 'src="/' not in html and 'href="/' not in html
     data = json.dumps(_case_data(html))
     assert "/cases/" not in data and "/turns/" not in data
+
+
+def test_ui_copy_is_english():
+    web = Path(__file__).resolve().parent.parent / "web"
+    for name in ("index.html", "app.js"):
+        cjk = re.findall(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+", (web / name).read_text())
+        assert not cjk, f"{name}: {cjk}"
 
 
 async def test_export_escapes_markup_in_case_data(store, tmp_path, monkeypatch):

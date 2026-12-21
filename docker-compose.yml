@@ -6,7 +6,7 @@ services:
     volumes:
       - ./:/app
     ports:
-      - "127.0.0.1:8000:8000"  # localhost only: these services have no auth and spend API tokens
+      - "127.0.0.1:${RAG_API_PORT:-8000}:8000"  # localhost only: these services have no auth and spend API tokens
     depends_on:
       - litellm
 

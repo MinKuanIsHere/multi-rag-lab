@@ -36,18 +36,49 @@ def _table(head: list[str], rows: list[list[str]]) -> str:
     return f"<table><tr>{th}</tr>{body}</table>"
 
 
-def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str, int]) -> str:
+TEXT = {
+    "en": {
+        "html_lang": "en", "title": "multi-rag-lab: text vs image vs mixed RAG",
+        "intro": "{n} questions × {m} methods; accuracy from round 1, latency and tokens are medians over {r} rounds.",
+        "h_acc": "1. Accuracy (method × input type)", "answer_score": "answer score",
+        "h_eff": "2. Efficiency (medians)", "h_ingest": "Ingest (once per document)", "document": "document",
+        "h_detail": "3. Per-question detail", "hit_note": "Bold green = a correct (gold) page.",
+        "question": "question", "image_only": "(image only)",
+        "h_limits": "4. Limitations",
+        "limits": "This report is a case study: each input type has only 3–4 questions, so differences are not "
+                  "statistically significant and are observations only. Latency is end-to-end through the APIs and "
+                  "depends on network and service load. Answers are scored with the official MMLongBench-Doc rules; "
+                  "image-only questions have no reference answer and are scored on retrieval only.",
+        "data": "Data: MMLongBench-Doc (CC BY-NC 4.0, research use only).",
+    },
+    "zh-TW": {
+        "html_lang": "zh-Hant", "title": "multi-rag-lab：文字 / 圖片 / 混合 RAG 比較",
+        "intro": "{n} 題 × {m} 種方法；準確度取第 1 輪，延遲與 token 取 {r} 輪中位數。",
+        "h_acc": "1. 準確度（method × 輸入類型）", "answer_score": "答案分數",
+        "h_eff": "2. 效率（中位數）", "h_ingest": "Ingest（每份文件一次）", "document": "文件",
+        "h_detail": "3. 逐題明細", "hit_note": "粗體綠色 = 命中正確頁。",
+        "question": "問題", "image_only": "（純圖片）",
+        "h_limits": "4. 限制說明",
+        "limits": "本報告為案例研究：每種輸入類型只有 3～4 題，差異不具統計顯著性，結論僅供觀察。延遲為經過 API 的端到端時間，"
+                  "受網路與服務負載影響。答案分數依 MMLongBench-Doc 官方規則；純圖片題沒有標準答案，只計檢索指標。",
+        "data": "資料：MMLongBench-Doc（CC BY-NC 4.0，僅供研究）。",
+    },
+}
+
+
+def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str, int], lang: str = "en") -> str:
+    t = TEXT[lang]
     first = [r for r in results if r["round"] == 1]
 
     summary = []
     for m in METHODS:
-        for t in INPUT_TYPES:
-            rows = [r for r in first if r["method"] == m and r["input_type"] == t]
+        for input_type in INPUT_TYPES:
+            rows = [r for r in first if r["method"] == m and r["input_type"] == input_type]
             if not rows:
                 continue
             g = lambda r: gold[r["id"]]["gold_pages"]
             scores = [r["score"] for r in rows if r.get("score") is not None]
-            summary.append([m, t, *(_f(mean(hit_at_k(r["ranked_page_nos"], g(r), k) for r in rows)) for k in (1, 3, 5)),
+            summary.append([m, input_type, *(_f(mean(hit_at_k(r["ranked_page_nos"], g(r), k) for r in rows)) for k in (1, 3, 5)),
                             _f(mean(mrr(r["ranked_page_nos"], g(r)) for r in rows)),
                             _f(mean(scores) if scores else None), str(len(rows))])
 
@@ -76,30 +107,29 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
             err = f" · <span class=err>{html.escape(r['error'])}</span>" if r.get("error") else ""
             link = f'<a href="{UI_BASE}/#case={r["case_id"]}">case {r["case_id"]}</a>'
             cells.append(f"{pages}{score}{err}<br><small>{html.escape((r['answer'] or '')[:160])}</small><br>{link}")
-        question = html.escape(g.get("question") or "(image only)")
+        question = html.escape(g.get("question") or t["image_only"])
         detail.append([g["id"], g["input_type"], question, " ".join(f"p.{p}" for p in g["gold_pages"]), *cells])
 
     ingest = [[html.escape(doc), _s(ms)] for doc, ms in ingest_ms.items()]
     rounds = len({r["round"] for r in results})
-    return f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>multi-rag-lab report</title>
+    return f"""<!doctype html><html lang="{t['html_lang']}"><head><meta charset="utf-8"><title>multi-rag-lab report</title>
 <style>body{{font:14px/1.5 system-ui,sans-serif;margin:24px;color:#1d2330}}table{{border-collapse:collapse;margin:8px 0 24px}}
 td,th{{border:1px solid #d5d9e1;padding:4px 8px;vertical-align:top;text-align:left}}th{{background:#eef1f6}}
 b{{color:#1a7f37}}.err{{color:#b02a2a}}small{{color:#5a6478}}</style></head><body>
-<h1>multi-rag-lab：文字 / 圖片 / 混合 RAG 比較</h1>
-<p>{len(gold)} 題 × {len(METHODS)} 種方法；準確度取第 1 輪，延遲與 token 取 {rounds} 輪中位數。</p>
-<h2>1. 準確度（method × 輸入類型）</h2>
-{_table(["method", "input", "Hit@1", "Hit@3", "Hit@5", "MRR", "答案分數", "n"], summary)}
-<h2>2. 效率（中位數）</h2>
+<h1>{t['title']}</h1>
+<p>{t['intro'].format(n=len(gold), m=len(METHODS), r=rounds)}</p>
+<h2>{t['h_acc']}</h2>
+{_table(["method", "input", "Hit@1", "Hit@3", "Hit@5", "MRR", t["answer_score"], "n"], summary)}
+<h2>{t['h_eff']}</h2>
 {_table(["method", *steps, "total", "tokens in", "tokens out", "LLM calls"], efficiency)}
-<h3>Ingest（每份文件一次）</h3>
-{_table(["document", "ingest"], ingest)}
-<h2>3. 逐題明細</h2>
-<p>粗體綠色 = 命中正確頁。</p>
-{_table(["id", "input", "question", "gold", *METHODS], detail)}
-<h2>4. 限制說明</h2>
-<p>本報告為案例研究：每種輸入類型只有 3～4 題，差異不具統計顯著性，結論僅供觀察。延遲為經過 API 的端到端時間，受網路與服務負載影響。
-答案分數依 MMLongBench-Doc 官方規則；純圖片題沒有標準答案，只計檢索指標。</p>
-<p><small>資料：MMLongBench-Doc（CC BY-NC 4.0，僅供研究）。</small></p>
+<h3>{t['h_ingest']}</h3>
+{_table([t["document"], "ingest"], ingest)}
+<h2>{t['h_detail']}</h2>
+<p>{t['hit_note']}</p>
+{_table(["id", "input", t["question"], "gold", *METHODS], detail)}
+<h2>{t['h_limits']}</h2>
+<p>{t['limits']}</p>
+<p><small>{t['data']}</small></p>
 </body></html>"""
 
 
@@ -107,8 +137,9 @@ def main() -> None:
     gold = {r["id"]: r for r in map(json.loads, (OUT / "goldset.jsonl").read_text().splitlines())}
     results = [json.loads(line) for line in (OUT / "results.jsonl").read_text().splitlines()]
     ingest_ms = json.loads((OUT / "ingest.json").read_text())
-    (OUT / "report.html").write_text(build_report(results, gold, ingest_ms))
-    print(f"wrote {OUT / 'report.html'}")
+    for lang, name in (("en", "report.html"), ("zh-TW", "report.zh-TW.html")):
+        (OUT / name).write_text(build_report(results, gold, ingest_ms, lang))
+        print(f"wrote {OUT / name}")
 
 
 if __name__ == "__main__":

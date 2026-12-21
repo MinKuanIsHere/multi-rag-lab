@@ -26,5 +26,10 @@ def test_report_tables():
     assert re.search(r"<td>image</td><td>text</td><td>0\.00</td>", html)
     assert re.search(r"<td>image</td><td>image</td><td>1\.00</td>", html)
     assert "2.0s" in html  # text method total latency = median(1000, 1000, 3000, 3000) over all rounds
-    assert "案例研究" in html
+    assert "case study" in html and 'lang="en"' in html
+    assert not re.search(r"[\u4e00-\u9fff]", html)  # English report has no CJK text
     assert "http" not in html.split("<body>")[0]  # no external assets in <head>
+
+    zh = build_report(results, gold, ingest_ms={"d.pdf": 5000}, lang="zh-TW")
+    assert "案例研究" in zh and 'lang="zh-Hant"' in zh
+    assert re.search(r"<td>image</td><td>image</td><td>1\.00</td>", zh)

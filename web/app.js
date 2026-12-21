@@ -1,5 +1,5 @@
 // One renderer for both modes: live (API + SSE) and offline (case data embedded by the export).
-const METHODS = [["text", "文字 RAG"], ["image", "圖片 RAG"], ["mix", "混合 RAG"]];
+const METHODS = [["text", "Text RAG"], ["image", "Image RAG"], ["mix", "Mixed RAG"]];
 const OFFLINE = document.getElementById("case-data");
 const $ = (sel) => document.querySelector(sel);
 let currentCase = null;
@@ -106,7 +106,7 @@ function renderCase(detail, mode) {
   $("#case-head").hidden = false;
   $("#case-title").textContent = c.source === "eval" ? `eval · ${c.title}` : c.title;
   $("#files").replaceChildren(...files.map((f) => h("span", { class: "file" }, f.name,
-    OFFLINE ? null : h("button", { title: "刪除", onclick: () => deleteFile(f.id) }, "×"))));
+    OFFLINE ? null : h("button", { title: "Delete", onclick: () => deleteFile(f.id) }, "×"))));
   if (!OFFLINE) $("#export").href = `/cases/${c.id}/export`;
   $("#ask").hidden = !!OFFLINE;
   const views = turns.map((t) => ({ view: turnView(t.turn), events: t.events }));
@@ -148,18 +148,18 @@ async function openCase(id) {
 }
 
 async function sendFile(form) {
-  $("#upload-status").textContent = "解析中…";
+  $("#upload-status").textContent = "Ingesting…";
   try {
     const r = await api(`/cases/${currentCase}/files`, { method: "POST", body: form });
     await openCase(currentCase);
-    $("#upload-status").textContent = `完成：${r.pages} 頁，${fmtMs(r.ingest_ms)}`;
+    $("#upload-status").textContent = `Done: ${r.pages} pages in ${fmtMs(r.ingest_ms)}`;
   } catch (err) {
-    $("#upload-status").textContent = `失敗：${err.message}`;
+    $("#upload-status").textContent = `Failed: ${err.message}`;
   }
 }
 
 async function deleteFile(fileId) {
-  if (!confirm("刪除這個檔案？")) return;
+  if (!confirm("Delete this file?")) return;
   await api(`/cases/${currentCase}/files/${fileId}`, { method: "DELETE" });
   await openCase(currentCase);
 }
@@ -191,7 +191,7 @@ async function ask(ev) {
 
 function initLive() {
   $("#new-case").onclick = async () => {
-    const title = prompt("Case 名稱");
+    const title = prompt("Case name");
     if (!title) return;
     const { id } = await api("/cases", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }),
@@ -205,7 +205,7 @@ function initLive() {
     sendFile(form);
   };
   $("#add-url").onclick = () => {
-    const url = prompt("網址（http:// 或 https://）");
+    const url = prompt("URL (http:// or https://)");
     if (!url) return;
     const form = new FormData();
     form.append("url", url);
