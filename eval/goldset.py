@@ -1,4 +1,8 @@
-"""Build the ~10-item goldset (spec §7): MMLongBench-Doc text questions + image queries cut from their evidence pages.
+"""Build the 100-question goldset (v4 spec, Evaluation): 10 MMLongBench-Doc documents x 10 questions.
+
+Per document: 4 text questions (3 with Chart/Figure/Table evidence + 1 pure-text), the same 3 visual questions again
+with their evidence page's image attached (text+image, paired by `pair`), and 3 image-only queries cut from other
+pages, whose reference answer is the page number.
 
 Run inside docker: python -m eval.goldset
 Data: MMLongBench-Doc (CC BY-NC 4.0) — downloaded into data/eval/, never committed.
@@ -10,7 +14,6 @@ import shutil
 import subprocess
 import tempfile
 import urllib.request
-from itertools import chain, zip_longest
 from pathlib import Path
 
 from PIL import Image, ImageStat
@@ -21,10 +24,11 @@ DOC_URLS = ("https://huggingface.co/datasets/yubo2333/MMLongBench-Doc/resolve/ma
             "https://raw.githubusercontent.com/mayubo2333/MMLongBench-Doc/main/data/documents/{}")
 VISUAL = {"Chart", "Table", "Figure"}
 PURE = "Pure-text (Plain-text)"
-N_DOCS, N_VISUAL_TEXT, N_PURE_TEXT, N_IMAGE, N_TEXT_IMAGE = 3, 2, 2, 3, 3
+N_DOCS, N_PAIRS, N_IMAGE = 10, 3, 3
+MAX_PAGES = 60  # the platform's limit
+MAX_DOWNLOADS = 60
 MIN_SIDE = 200
 MIN_STDDEV = 20
-MAX_DOWNLOADS = 25
 
 
 def _candidates(samples: list[dict]) -> list[dict]:
@@ -41,28 +45,55 @@ def _candidates(samples: list[dict]) -> list[dict]:
     return out
 
 
-def _round_robin(groups: list[list[dict]], n: int) -> list[dict]:
-    return [x for x in chain.from_iterable(zip_longest(*groups)) if x is not None][:n]
+def build_doc_questions(doc_id: str, cands: list[dict], image_pages: list[int], extract) -> list[dict] | None:
+    """The 10 rows for one document, or None if it does not qualify.
+
+    `cands`: this document's candidates; `image_pages`: pages with an embedded picture, in page order;
+    `extract(page_no, rel_path) -> bool` saves that page's query image (False when nothing usable)."""
+    stem = re.sub(r"[^a-z0-9]+", "-", Path(doc_id).stem.lower())[:30]
+    image_path = lambda page: f"queries/{stem}-p{page}.png"  # noqa: E731
+    paired, used_pages = [], set()
+    for c in (c for c in cands if c["visual"]):
+        page = c["gold_pages"][0]
+        if len(paired) == N_PAIRS:
+            break
+        if page in image_pages and page not in used_pages and extract(page, image_path(page)):
+            paired.append(c)
+            used_pages.add(page)
+    if len(paired) < N_PAIRS:
+        return None
+    rest = [c for c in cands if c not in paired]
+    fourth = next((c for c in rest if c["pure"] and not c["visual"]), None) or next((c for c in rest if c["visual"]), None)
+    if fourth is None:
+        return None
+    image_only = []
+    for page in image_pages:
+        if len(image_only) == N_IMAGE:
+            break
+        if page not in used_pages and extract(page, image_path(page)):
+            image_only.append(page)
+            used_pages.add(page)
+    if len(image_only) < N_IMAGE:
+        return None
+
+    def row(c, **kw):
+        return {k: v for k, v in {**c, "source": "mmlongbench", **kw}.items() if k != "pure"}
+
+    pairs = [f"p{i}" for i in range(1, N_PAIRS + 1)]
+    return ([row(c, input_type="text", pair=p) for c, p in zip(paired, pairs)] +
+            [row(fourth, input_type="text", pair=None)] +
+            [row(c, input_type="text+image", pair=p, query_image=image_path(c["gold_pages"][0]), source="generated")
+             for c, p in zip(paired, pairs)] +
+            [{"doc_id": doc_id, "question": None, "answer": str(page), "answer_format": "Int", "gold_pages": [page],
+              "evidence_sources": ["Figure"], "visual": True, "input_type": "image", "pair": None,
+              "query_image": image_path(page), "source": "generated"} for page in image_only])
 
 
-def choose_docs(samples: list[dict], page_counts: dict[str, int], max_pages: int = 20) -> list[str]:
-    cands = [c for c in _candidates(samples) if page_counts.get(c["doc_id"], 10**9) <= max_pages]
-    stats: dict[str, list[int]] = {}
-    for c in cands:
-        stats.setdefault(c["doc_id"], [0, 0])
-        stats[c["doc_id"]][0] += c["visual"]
-        stats[c["doc_id"]][1] += 1
-    return sorted(stats, key=lambda d: (-stats[d][0], -stats[d][1], d))[:N_DOCS]
-
-
-def select(samples: list[dict], page_counts: dict[str, int], max_pages: int = 20) -> list[dict]:
-    """Spec §7.2: the 4 text questions (2 with Figure/Chart/Table evidence, 2 pure-text) from 3 short documents."""
-    docs = choose_docs(samples, page_counts, max_pages)
-    cands = [c for c in _candidates(samples) if c["doc_id"] in docs]
-    by_doc = lambda pred: [[c for c in cands if c["doc_id"] == d and pred(c)] for d in docs]
-    visual = _round_robin(by_doc(lambda c: c["visual"]), N_VISUAL_TEXT)
-    pure = _round_robin(by_doc(lambda c: c["pure"] and not c["visual"]), N_PURE_TEXT)
-    return [{**c, "input_type": "text", "source": "mmlongbench"} for c in visual + pure]
+def image_pages_of(pdf: Path) -> list[int]:
+    """Pages that list at least one real picture (soft masks and stencils are not pictures)."""
+    listing = subprocess.run(["pdfimages", "-list", str(pdf)], capture_output=True, text=True,
+                             check=True).stdout.splitlines()[2:]
+    return sorted({int(cols[0]) for cols in (line.split() for line in listing) if len(cols) > 2 and cols[2] == "image"})
 
 
 def extract_query_image(pdf: Path, page_no: int, out: Path) -> bool:
@@ -121,57 +152,35 @@ def main() -> None:
     samples_path = OUT / "samples.json"
     if not samples_path.exists():
         _download(SAMPLES_URL, samples_path)
-    samples = json.loads(samples_path.read_text())
-    cands = _candidates(samples)
-    visual_per_doc: dict[str, int] = {}
-    for c in cands:
-        visual_per_doc[c["doc_id"]] = visual_per_doc.get(c["doc_id"], 0) + c["visual"]
-    ranked_docs = sorted((d for d, n in visual_per_doc.items() if n), key=lambda d: -visual_per_doc[d])
+    by_doc: dict[str, list[dict]] = {}
+    for c in _candidates(json.loads(samples_path.read_text())):
+        by_doc.setdefault(c["doc_id"], []).append(c)
+    eligible = [d for d, cs in by_doc.items() if len(cs) >= N_PAIRS + 1 and sum(c["visual"] for c in cs) >= N_PAIRS]
+    eligible.sort(key=lambda d: (-sum(c["visual"] for c in by_doc[d]), d))  # most visual questions first
 
-    page_counts: dict[str, int] = {}
-    for max_pages in (20, 40):
-        for doc in ranked_docs[:MAX_DOWNLOADS]:
-            if sum(1 for n in page_counts.values() if n <= max_pages) >= N_DOCS * 2:
-                break
-            if doc not in page_counts:
-                page_counts[doc] = _page_count(_download_doc(doc))
-                print(f"  {doc}: {page_counts[doc]} pages")
-        text_rows = select(samples, page_counts, max_pages)
-        if len(text_rows) == N_VISUAL_TEXT + N_PURE_TEXT:
+    chosen: list[list[dict]] = []
+    for doc in eligible[:MAX_DOWNLOADS]:
+        if len(chosen) == N_DOCS:
             break
-    else:
-        raise RuntimeError("not enough qualifying documents")
-    docs = choose_docs(samples, page_counts, max_pages)
-    print(f"documents (<= {max_pages} pages): {docs}")
-
-    used = {(r["doc_id"], r["question"]) for r in text_rows}
-    image_cands = [c for c in cands if c["doc_id"] in docs and c["visual"] and (c["doc_id"], c["question"]) not in used]
-    rows, n, used_pages = [], 0, set()
-    for c in image_cands:
-        if len([r for r in rows if r["input_type"] == "image"]) == N_IMAGE and \
-           len([r for r in rows if r["input_type"] == "text+image"]) == N_TEXT_IMAGE:
-            break
-        page_key = (c["doc_id"], c["gold_pages"][0])
-        if page_key in used_pages:  # one query image per evidence page, or two rows would test the same thing
+        pdf = _download_doc(doc)
+        pages = _page_count(pdf)
+        if pages > MAX_PAGES:
+            print(f"  skip {doc}: {pages} pages")
             continue
-        n += 1
-        query_image = Path("queries") / f"q{n:02d}.png"
-        if not extract_query_image(OUT / "docs" / c["doc_id"], c["gold_pages"][0], OUT / query_image):
-            continue
-        used_pages.add(page_key)
-        kind = "text+image" if len([r for r in rows if r["input_type"] == "text+image"]) < N_TEXT_IMAGE else "image"
-        row = {**c, "input_type": kind, "query_image": str(query_image), "source": "generated"}
-        if kind == "image":
-            row.update(question=None, answer=None, answer_format=None)
-        rows.append(row)
+        rows = build_doc_questions(doc, by_doc[doc], image_pages_of(pdf),
+                                   lambda page, rel: extract_query_image(pdf, page, OUT / rel))
+        print(f"  {'take' if rows else 'skip'} {doc}: {pages} pages")
+        if rows:
+            chosen.append(rows)
+    if len(chosen) < N_DOCS:
+        raise RuntimeError(f"only {len(chosen)} documents qualify (need {N_DOCS})")
 
-    goldset = text_rows + rows
     with open(OUT / "goldset.jsonl", "w") as f:
-        for i, r in enumerate(goldset, 1):
-            r.pop("pure", None)
-            f.write(json.dumps({"id": f"g{i:02d}", **r}, ensure_ascii=False) + "\n")
-    counts = {k: sum(r["input_type"] == k for r in goldset) for k in ("text", "image", "text+image")}
-    print(f"wrote {OUT / 'goldset.jsonl'}: {counts}")
+        for d, rows in enumerate(chosen, 1):
+            for q, r in enumerate(rows, 1):
+                pair = f"d{d:02d}-{r['pair']}" if r["pair"] else None
+                f.write(json.dumps({"id": f"d{d:02d}-q{q:02d}", **r, "pair": pair}, ensure_ascii=False) + "\n")
+    print(f"wrote {OUT / 'goldset.jsonl'}: {N_DOCS} documents x {len(chosen[0])} questions")
 
 
 if __name__ == "__main__":
