@@ -1,0 +1,101 @@
+import re
+from pathlib import Path
+
+import pytest
+
+from rag_api import config, index, pipelines
+from rag_api.pipelines import Query, rrf, run_turn
+from tests.fakes import FakeGateway
+
+METHODS = ("text", "image", "mix")
+
+
+@pytest.fixture(autouse=True)
+def no_real_images(monkeypatch):
+    fake = lambda path, max_width=1024: f"data:{path}"
+    monkeypatch.setattr(index, "image_data_url", fake)
+    monkeypatch.setattr(pipelines, "image_data_url", fake)
+
+
+async def _case(store, gw, texts=("alpha", "bravo", "charlie", "delta"), with_chunks=True):
+    case = store.create_case("c")
+    file_id = store.add_file(case, "doc.pdf", "pdf", "upload")
+    for no, text in enumerate(texts, 1):
+        page = store.add_page(case, file_id, no, f"/nonexistent/{no}.jpg", text)
+        if with_chunks:
+            store.add_chunks(case, page, [text])
+    await index.build_case_index(store, gw, case)
+    return case
+
+
+async def _run(store, gw, case, query):
+    turn = store.add_turn(case, query.text, str(query.image_path) if query.image_path else None)
+    gw.calls.clear()
+    await run_turn(store, gw, case, turn, query)
+    return turn, store.events_after(turn, 0)
+
+
+def _steps(events, method):
+    return [e["step"] for e in events if e["method"] == method and e["type"] == "step_start"]
+
+
+def test_rrf_values():
+    assert rrf([[1, 2, 3], [3, 1]]) == [1, 3, 2]
+
+
+async def test_each_method_emits_ordered_steps(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    turn, events = await _run(store, gw, case, Query("bravo?", None))
+    for m in METHODS:
+        assert _steps(events, m) == ["embed_query", "retrieve", "generate"]
+        done = [e for e in events if e["method"] == m and e["type"] == "done"]
+        assert len(done) == 1 and done[0]["tokens"]["in"] > 0
+        retrieval = next(e for e in events if e["method"] == m and e["type"] == "retrieval")
+        assert len(retrieval["pages"]) == config.RETRIEVE_N - 1  # the case has only 4 pages
+        assert retrieval["pages"][0]["thumb"] == f"/cases/{case}/pages/{retrieval['pages'][0]['page_id']}.jpg"
+    assert sorted(r["method"] for r in store.list_results(case)) == sorted(METHODS)
+
+
+async def test_caption_only_when_image_present(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    _, events = await _run(store, gw, case, Query(None, Path("/tmp/q.png")))
+    assert _steps(events, "text")[0] == "caption"
+    assert _steps(events, "mix")[0] == "caption"
+    assert "caption" not in _steps(events, "image")
+
+
+async def test_same_generation_settings_for_all_methods(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    await _run(store, gw, case, Query("bravo?", None))
+    gens = [c for c in gw.calls if c[0] == "chat_stream"]
+    assert len(gens) == 3
+    assert {c[1] for c in gens} == {"gen"}
+    assert len({c[2][0]["content"] for c in gens}) == 1  # identical system prompt
+    for _, _, messages, _ in gens:
+        user = messages[1]["content"]
+        text = " ".join(p["text"] for p in user if p["type"] == "text")
+        assert len(set(re.findall(r"\[p\.\d+\]", text))) == config.CONTEXT_K
+
+
+async def test_one_method_failure_isolated(store):
+    gw = FakeGateway()
+    case = await _case(store, gw)
+    gw.fail_multimodal = True
+    _, events = await _run(store, gw, case, Query("bravo?", None))
+    for m in ("image", "mix"):
+        assert any(e["method"] == m and e["type"] == "error" for e in events)
+        assert any(e["method"] == m and e["type"] == "done" for e in events)
+    answer = "".join(e["delta"] for e in events if e["method"] == "text" and e["type"] == "token")
+    assert answer == "第2頁。"
+
+
+async def test_scanned_pdf_text_method_reports_no_text(store):
+    gw = FakeGateway()
+    case = await _case(store, gw, with_chunks=False)
+    _, events = await _run(store, gw, case, Query("what is shown?", None))
+    errors = [e for e in events if e["type"] == "error"]
+    assert [(e["method"], e["message"]) for e in errors] == [("text", "no text found in this document")]
+    assert any(e["method"] == "image" and e["type"] == "token" for e in events)
