@@ -68,6 +68,14 @@ def test_models_table():
         assert word not in html
 
 
+def test_report_mentions_page_reference_limit():
+    gold = {"g01": {"id": "g01", "input_type": "text", "gold_pages": [4], "doc_id": "d.pdf", "answer": "2",
+                    "question": "How many people with scarf are there in Page 5?"}}
+    results = [_row(1, "g01", "text", m, r, score=0.0) for m, r in (("text", [2, 4]), ("image", [9]), ("mix", [4]))]
+    text = _text(build_report(results, gold, ingest_ms={}, run_date="2026-12-21", models=model_specs({})))
+    assert "Page 5" in text and "PDF page 4" in text
+
+
 def test_report_has_three_diagrams():
     titles = re.findall(r"<svg[^>]*><title>([^<]+)</title>", _report())
     assert titles[:3] == ["System architecture", "How the three methods differ", "Ingest pipeline"]

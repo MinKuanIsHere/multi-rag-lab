@@ -11,7 +11,7 @@ from statistics import mean, median
 
 from rag_api.models import ModelSpec, model_specs
 
-from . import figures
+from . import figures, findings
 from .references import BIBTEX, REFERENCES
 
 OUT = Path("data/eval")
@@ -126,7 +126,14 @@ T = {
         "limits": "Each input type has only 3–4 questions from three documents, so no difference here is statistically "
                   "significant. Image questions were generated automatically and spot-checked by the same person who "
                   "built the system. Latency is end-to-end through remote APIs and depends on network and service "
-                  "load. One generator and one embedding model per modality were tested.",
+                  "load. One generator and one embedding model per modality were tested. Retrieval is not "
+                  "page-aware: a printed page number in a question does not guide it.",
+        "disc_examples": "Worked examples, one question per input type (the appendix lists all): {items}.",
+        "disc_pages": "Question {id} refers to “Page {n}” but the evidence is {pages}: printed page numbers differ "
+                      "from PDF page order, and vectors carry no page numbers, so the reference does not guide "
+                      "retrieval. Page metadata (file, page number) is stored and shown with every hit. Gold page: "
+                      "{ranks}.",
+        "pdf_page": "PDF page {p}", "rank": "rank {r}", "no_rank": "not in top 5", "sep": ", ",
         "h_concl": "6 Conclusion",
         "concl": "In this small personal experiment ({date}): {conclusion}{rrf}",
         "h_cite": "How to cite", "h_refs": "References", "h_app": "Appendix A. Per-question outcomes",
@@ -184,7 +191,10 @@ T = {
         "disc_rrf": "混合 RAG 沒有結合兩份排名的優點。在 {doc} 中，{total} 頁裡有 {n} 頁沒有文字層。這些頁面不會出現在文字排名中，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數 1/(k+r)，而兩份排名都有的頁面得到兩項，排名就超過它。在文字＋圖片題上，混合 RAG 的 Hit@1 為 {mix}，圖片 RAG 為 {image}。下一步可嘗試以分數融合，或讓某份排名缺少的頁面以中性排名參與計算。",
         "disc_cost": "文字 RAG 每題成本最低（輸入 {t_tok} token、{t_time}），圖片與混合 RAG 會把頁面圖片送進生成模型（輸入 {i_tok} 與 {m_tok} token）。",
         "h_limits": "5 Limitations（限制）",
-        "limits": "每種輸入類型只有 3～4 題、來自三份文件，因此這裡的差異都不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。",
+        "limits": "每種輸入類型只有 3～4 題、來自三份文件，因此這裡的差異都不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。檢索不會參考頁碼：題目中的印刷頁碼不會引導檢索。",
+        "disc_examples": "實例（每種輸入類型一題，完整列表見附錄）：{items}。",
+        "disc_pages": "第 {id} 題提到「Page {n}」，但證據在 {pages}：印刷頁碼與 PDF 頁序不同，而向量不含頁碼，所以這個頁碼不會引導檢索。每個檢索結果都存有並顯示頁面 metadata（檔案、頁碼）。正確頁排名：{ranks}。",
+        "pdf_page": "PDF 第 {p} 頁", "rank": "第 {r} 名", "no_rank": "不在前 5 名", "sep": "、",
         "h_concl": "6 Conclusion（結論）",
         "concl": "在這個小型個人實驗中（{date}）：{conclusion}{rrf}",
         "h_cite": "How to cite（引用方式）", "h_refs": "References（參考文獻）",
@@ -344,16 +354,24 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
     conclusion = t["conclusion"].format(
         best=t["and"].join(METHOD_NAMES[m] for m in METHODS if overall.get(m) == top), score=f"{top:.2f}",
         cheap=METHOD_NAMES[cheap], tokens=f"{med(cheap, 'tokens_in'):.0f}")
-    # mixed RAG behind the better single method on some input type
-    mix_behind = [x for x in types if ("mix", x) in acc and acc[("mix", x)]["hit"][0] <
-                  max(acc[(m, x)]["hit"][0] for m in ("text", "image") if (m, x) in acc)]
-    rrf_text = ""
-    if textless and mix_behind:
-        doc, (n_less, total) = max(textless.items(), key=lambda kv: kv[1][0] / max(kv[1][1], 1))
-        x = mix_behind[-1]
-        rrf_text = d.fill(t["disc_rrf"], doc=html.escape(doc), n=n_less, total=total,
-                          mix=_f(acc[("mix", x)]["hit"][0]), image=_f(acc.get(("image", x), {}).get("hit", [None])[0]))
+    rrf = findings.rrf_finding(results, gold, textless)
+    rrf_text = d.fill(t["disc_rrf"], doc=html.escape(rrf["doc"]), n=rrf["n"], total=rrf["total"], mix=_f(rrf["mix"]),
+                      image=_f(rrf["image"])) if rrf else ""
     rrf_clause = t["rrf_clause"] if rrf_text else ""
+
+    def pages(ps: list[int]) -> str:
+        return t["sep"].join(t["pdf_page"].format(p=p) for p in ps)
+
+    def ranks(by_method: dict) -> str:
+        return t["sep"].join(f"{METHOD_NAMES[m]} " + (t["rank"].format(r=by_method[m]) if by_method[m] else t["no_rank"])
+                             for m in METHODS if m in by_method)
+
+    examples = findings.worked_examples(results, gold)
+    examples_text = t["disc_examples"].format(items="; ".join(
+        f"{html.escape(e['id'])} ({e['input_type']}, {pages(e['gold_pages'])}): "
+        f"{ranks({m: r['rank'] for m, r in e['methods'].items()})}" for e in examples)) if examples else ""
+    pages_text = "".join(f"<p>{t['disc_pages'].format(id=html.escape(p['id']), n=p['mentioned'], pages=pages(p['gold_pages']), ranks=ranks(p['ranks']))}</p>"
+                         for p in findings.page_reference_mismatches(results, gold))
     cost_text = t["disc_cost"].format(t_tok=f"{med('text', 'tokens_in'):.0f}", t_time=_s(med("text", "total_ms")),
                                       i_tok=f"{med('image', 'tokens_in'):.0f}", m_tok=f"{med('mix', 'tokens_in'):.0f}")
 
@@ -387,7 +405,7 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h2>{t['h_results']}</h2>
 <h3>{t['h_acc']}</h3>{acc_table}{fig_hit}{fig_mrr}{fig_score}
 <h3>{t['h_eff']}</h3>{eff_table}{fig_lat}{fig_tin}{fig_tout}{ingest_table}
-<h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p><p>{cost_text}</p>
+<h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p><p>{cost_text}</p><p>{examples_text}</p>{pages_text}
 <h2>{t['h_limits']}</h2><p>{t['limits']}</p>
 <h2>{t['h_concl']}</h2><p>{t['concl'].format(date=html.escape(run_date), conclusion=conclusion, rrf=rrf_clause)}</p>
 <h2>{t['h_cite']}</h2><pre>{html.escape(BIBTEX)}</pre>

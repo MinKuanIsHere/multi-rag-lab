@@ -35,7 +35,7 @@ def _fixture(store, tmp_path):
          "score": 1.0, "pred": "42"}) + "\n" for m in ("text", "image", "mix")))
     (eval_dir / "report.html").write_text("<html><body>English report</body></html>")
     (eval_dir / "report.zh-TW.html").write_text("<html><body>zh report</body></html>")
-    return build_showcase(store, eval_dir, "# multi-rag-lab\n\nreadme text")
+    return build_showcase(store, eval_dir, "<h1>multi-rag-lab</h1><p>overview text</p>")
 
 
 def _data(html):
@@ -72,7 +72,7 @@ def test_thumbnails_and_files_embedded(store, tmp_path):
     thumbs = [p["thumb"] for e in data["cases"][0]["turns"][0]["events"] for p in e.get("pages", [])]
     assert thumbs and all(t.startswith("data:image/jpeg;base64,") for t in thumbs)
     assert data["files"][case_id][0]["size_bytes"] == 1234 and "origin" not in data["files"][case_id][0]
-    assert data["readme"].startswith("# multi-rag-lab")
+    assert data["overview"].startswith("<h1>multi-rag-lab") and "readme" not in data
     assert "English report" in data["report"]["en"] and "zh report" in data["report"]["zh-TW"]
 
 

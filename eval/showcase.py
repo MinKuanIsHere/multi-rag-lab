@@ -1,6 +1,6 @@
 """Build the read-only showcase: one self-contained HTML file for GitHub Pages (docs/index.html).
 
-It is the same frontend in static mode, with README, both reports and the evaluation cases (round 1, with ground
+It is the same frontend in static mode, with the overview page, both reports and the evaluation cases (round 1, with ground
 truth) embedded; page thumbnails and query images become low-resolution data URIs. Live sessions are left out.
 
 Run inside docker: python -m eval.showcase
@@ -11,7 +11,10 @@ from pathlib import Path
 from rag_api import config
 from rag_api.export import WEB_DIR, case_detail
 from rag_api.gateway import image_data_url
+from rag_api.models import model_specs
 from rag_api.store import Store
+
+from .overview import from_dir
 
 OUT = Path("docs/index.html")
 THUMB_WIDTH, THUMB_QUALITY = 400, 70
@@ -38,13 +41,13 @@ def _embed_images(store: Store, case_id: int, detail: dict, cache: dict[str, str
     return detail
 
 
-def build_showcase(store: Store, eval_dir: Path, readme: str) -> str:
+def build_showcase(store: Store, eval_dir: Path, overview: str) -> str:
     cache: dict[str, str] = {}
     cases = [_embed_images(store, c["id"], case_detail(store, c["id"], eval_dir), cache)
              for c in store.list_cases() if c["source"] == "eval"]
     report = {lang: (eval_dir / name).read_text() if (eval_dir / name).exists() else None
               for lang, name in (("en", "report.html"), ("zh-TW", "report.zh-TW.html"))}
-    data = {"readme": readme, "report": report, "cases": cases,
+    data = {"overview": overview, "report": report, "cases": cases,
             "files": {str(c["case"]["id"]): c["files"] for c in cases}}
     # Escape every "<" so no embedded text (reports, answers) can end or reopen this script block.
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
@@ -64,7 +67,8 @@ def build_showcase(store: Store, eval_dir: Path, readme: str) -> str:
 
 
 def main() -> None:
-    html = build_showcase(Store(config.DB_PATH), config.DATA_DIR / "eval", (WEB_DIR.parent / "README.md").read_text())
+    eval_dir = config.DATA_DIR / "eval"
+    html = build_showcase(Store(config.DB_PATH), eval_dir, from_dir(eval_dir, config.DB_PATH, model_specs()))
     OUT.write_text(html)
     print(f"wrote {OUT} ({len(html.encode()) / 1024 / 1024:.1f} MB)")
 

@@ -8,13 +8,16 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
+from eval import overview as overview_page
+
 from . import config, index
 from .export import WEB_DIR, case_detail
+from .models import model_specs
 from .ingest import TooManyPages, UnreadablePdf, check_pdf, ingest_pdf, ingest_url
 from .pipelines import METHODS, Query, run_turn
 from .store import Store
@@ -90,9 +93,9 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         get_case_or_404(case_id)
         return case_detail(app.state.store, case_id, EVAL_DIR)
 
-    @app.get("/readme")
-    def readme():
-        return PlainTextResponse((WEB_DIR.parent / "README.md").read_text(), media_type="text/markdown")
+    @app.get("/overview")
+    def overview():
+        return HTMLResponse(overview_page.from_dir(EVAL_DIR, config.DB_PATH, model_specs()))
 
     @app.get("/report")
     def report_en():

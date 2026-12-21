@@ -296,9 +296,14 @@ async def test_session_title_from_first_question(client, store, pdf_factory):
     assert (await client.get(f"/cases/{case}")).json()["case"]["title"] == long_q[:60]
 
 
-async def test_readme_and_report_endpoints(client, tmp_path, monkeypatch):
-    readme = await client.get("/readme")
-    assert readme.status_code == 200 and readme.text.startswith("# multi-rag-lab")
+async def test_overview_endpoint(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "EVAL_DIR", tmp_path)  # no evaluation files yet
+    res = await client.get("/overview")
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/html")
+    assert "How to use this page" in res.text and "No evaluation results yet" in res.text
+
+
+async def test_report_endpoints(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "EVAL_DIR", tmp_path)
     missing = await client.get("/report")
     assert (missing.status_code, missing.json()["detail"]) == (404, "no report yet")

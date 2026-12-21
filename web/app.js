@@ -19,7 +19,7 @@ const liveSource = {
   listCases: () => api("/cases"),
   getCase: (id) => api(`/cases/${id}`),
   getFiles: (id) => api(`/cases/${id}/files`),
-  readme: async () => (await fetch("/readme")).text(),
+  overview: async () => (await fetch("/overview")).text(),
   report: async (lang) => {
     const res = await fetch(lang === "zh-TW" ? "/report.zh-TW" : "/report");
     return res.ok ? res.text() : null;
@@ -41,7 +41,7 @@ const showcaseSource = STATIC && {
   listCases: async () => STATIC.cases.map((c) => c.case),
   getCase: async (id) => STATIC.cases.find((c) => c.case.id === id),
   getFiles: async (id) => STATIC.files[id] || [],
-  readme: async () => STATIC.readme,
+  overview: async () => STATIC.overview,
   report: async (lang) => STATIC.report[lang] || null,
 };
 const source = STATIC ? showcaseSource : liveSource;
@@ -125,7 +125,7 @@ async function openProject() {
   stopActivity();
   showView("project", "multi-rag-lab");
   const el = $("#view-project");
-  renderMarkdown(el, await source.readme());
+  el.innerHTML = DOMPurify.sanitize(await source.overview(), { USE_PROFILES: { html: true, svg: true } });
 }
 
 async function openReport(lang = "en") {
