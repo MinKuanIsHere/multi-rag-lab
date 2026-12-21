@@ -1,0 +1,73 @@
+"""Build the read-only showcase: one self-contained HTML file for GitHub Pages (docs/index.html).
+
+It is the same frontend in static mode, with README, both reports and the evaluation cases (round 1, with ground
+truth) embedded; page thumbnails and query images become low-resolution data URIs. Live sessions are left out.
+
+Run inside docker: python -m eval.showcase
+"""
+import json
+from pathlib import Path
+
+from rag_api import config
+from rag_api.export import WEB_DIR, case_detail
+from rag_api.gateway import image_data_url
+from rag_api.store import Store
+
+OUT = Path("docs/index.html")
+THUMB_WIDTH, THUMB_QUALITY = 400, 70
+FILE_FIELDS = ("id", "name", "kind", "size_bytes", "pages", "ingest_ms", "status", "progress", "error")
+
+
+def _embed_images(store: Store, case_id: int, detail: dict, cache: dict[str, str]) -> dict:
+    page_paths = {p["id"]: p["image_path"] for p in store.list_pages(case_id)}
+
+    def data_url(path: str | None) -> str:
+        if not path or not Path(path).is_file():
+            return ""
+        if path not in cache:
+            cache[path] = image_data_url(Path(path), max_width=THUMB_WIDTH, quality=THUMB_QUALITY)
+        return cache[path]
+
+    for item in detail["turns"]:
+        turn = item["turn"]
+        turn["query_image_url"] = data_url(turn.pop("query_image_path", None)) or None
+        for event in item["events"]:
+            for page in event.get("pages", []):
+                page["thumb"] = data_url(page_paths.get(page["page_id"]))
+    detail["files"] = [{k: f[k] for k in FILE_FIELDS} for f in detail["files"]]  # no server paths
+    return detail
+
+
+def build_showcase(store: Store, eval_dir: Path, readme: str) -> str:
+    cache: dict[str, str] = {}
+    cases = [_embed_images(store, c["id"], case_detail(store, c["id"], eval_dir), cache)
+             for c in store.list_cases() if c["source"] == "eval"]
+    report = {lang: (eval_dir / name).read_text() if (eval_dir / name).exists() else None
+              for lang, name in (("en", "report.html"), ("zh-TW", "report.zh-TW.html"))}
+    data = {"readme": readme, "report": report, "cases": cases,
+            "files": {str(c["case"]["id"]): c["files"] for c in cases}}
+    # Escape every "<" so no embedded text (reports, answers) can end or reopen this script block.
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+
+    page = (WEB_DIR / "index.html").read_text()
+    page = page.replace('<link rel="stylesheet" href="/static/style.css">',
+                        f"<style>\n{(WEB_DIR / 'style.css').read_text()}\n</style>")
+    for name in ("marked.umd.js", "purify.min.js", "mermaid.min.js"):
+        page = page.replace(f'<script src="/static/vendor/{name}"></script>',
+                            f"<script>\n{(WEB_DIR / 'vendor' / name).read_text()}\n</script>")
+    page = page.replace('<script src="/static/app.js"></script>',
+                        f'<script id="showcase-data" type="application/json">{payload}</script>\n'
+                        "<script>window.SHOWCASE = JSON.parse(document.getElementById('showcase-data').textContent);"
+                        "</script>\n"
+                        f"<script>\n{(WEB_DIR / 'app.js').read_text()}\n</script>")
+    return page
+
+
+def main() -> None:
+    html = build_showcase(Store(config.DB_PATH), config.DATA_DIR / "eval", (WEB_DIR.parent / "README.md").read_text())
+    OUT.write_text(html)
+    print(f"wrote {OUT} ({len(html.encode()) / 1024 / 1024:.1f} MB)")
+
+
+if __name__ == "__main__":
+    main()

@@ -198,7 +198,7 @@ function turnView(turn) {
     const col = cols[e.method];
     if (!col) return;
     if (e.type === "step_start") {
-      const li = h("li", {}, h("span", {}, `⟳ ${e.step}`), h("span", {}, ""));
+      const li = h("li", {}, h("span", {}, `… ${e.step}`), h("span", {}, ""));
       col.stepEls[e.step] = li;
       col.steps.append(li);
       if (e.step === "generate") col.answer.classList.add("streaming");
@@ -287,7 +287,7 @@ async function loadFiles() {
   const files = await source.getFiles(id);
   if (id !== state.caseId) return;
   $("#files").replaceChildren(...files.map((f) => {
-    const status = f.status === "ingesting" ? `⟳ ${f.progress || "queued"}`
+    const status = f.status === "ingesting" ? `… ${f.progress || "queued"}`
       : f.status === "failed" ? `failed: ${f.error || "unknown error"}` : `ready · ${fmtMs(f.ingest_ms || 0)}`;
     return h("li", {},
       h("div", { class: "fname" }, h("span", {}, f.name),

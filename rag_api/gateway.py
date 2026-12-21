@@ -43,12 +43,12 @@ def _normalise(vectors) -> np.ndarray:
     return arr / np.maximum(np.linalg.norm(arr, axis=1, keepdims=True), 1e-12)
 
 
-def image_data_url(path: Path, max_width: int = 1024) -> str:
+def image_data_url(path: Path, max_width: int = 1024, quality: int = 85) -> str:
     img = Image.open(path).convert("RGB")
     if img.width > max_width:
         img = img.resize((max_width, round(img.height * max_width / img.width)), Image.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=85)
+    img.save(buf, "JPEG", quality=quality)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
