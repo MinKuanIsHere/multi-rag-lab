@@ -29,11 +29,16 @@ def _write(case_id: int, name: str, vectors: np.ndarray, ids: list[int]) -> None
     np.save(path / f"{name}_ids.npy", np.asarray(ids, dtype=np.int64))
 
 
-async def build_case_index(store: Store, gw, case_id: int) -> Usage:
+async def build_case_index(store: Store, gw, case_id: int, on_progress=None) -> Usage:
     usage = Usage()
     chunks = store.list_chunks(case_id)
+    pages = store.list_pages(case_id)
+    total, done = len(chunks) + len(pages), 0
     text_vecs = []
     for i in range(0, len(chunks), EMBED_BATCH):
+        if on_progress:
+            on_progress(f"indexing {done}/{total}")
+        done += len(chunks[i:i + EMBED_BATCH])
         vecs, u = await gw.embed_text([c["text"] for c in chunks[i:i + EMBED_BATCH]],
                                       tags={"method": "none", "stage": "index_text", "case": case_id})
         text_vecs.append(vecs)
@@ -41,9 +46,11 @@ async def build_case_index(store: Store, gw, case_id: int) -> Usage:
     # Text index rows are keyed by the chunk's page, so search never needs the store.
     _write(case_id, "text", np.vstack(text_vecs) if text_vecs else np.zeros((0, 1)), [c["page_id"] for c in chunks])
 
-    pages = store.list_pages(case_id)
     image_vecs = []
     for i in range(0, len(pages), EMBED_BATCH):
+        if on_progress:
+            on_progress(f"indexing {done}/{total}")
+        done += len(pages[i:i + EMBED_BATCH])
         items = [[{"type": "image_url", "image_url": {"url": image_data_url(Path(p["image_path"]))}}]
                  for p in pages[i:i + EMBED_BATCH]]
         vecs, u = await gw.embed_multimodal(items, tags={"method": "none", "stage": "index_image", "case": case_id})

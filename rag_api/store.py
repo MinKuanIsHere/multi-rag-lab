@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS cases (
 CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
   name TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL,
-  pages INTEGER, ingest_ms INTEGER, created_at REAL NOT NULL);
+  pages INTEGER, ingest_ms INTEGER, created_at REAL NOT NULL,
+  size_bytes INTEGER, status TEXT NOT NULL DEFAULT 'ingesting', progress TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS pages (
   id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -42,6 +43,17 @@ class Store:
         with self._lock:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.executescript(SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring a v0.1 database up to date without losing its cases."""
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(files)")}
+        if "status" in cols:
+            return
+        with self._db:
+            for ddl in ("size_bytes INTEGER", "status TEXT NOT NULL DEFAULT 'ingesting'", "progress TEXT", "error TEXT"):
+                self._db.execute(f"ALTER TABLE files ADD COLUMN {ddl}")
+            self._db.execute("UPDATE files SET status = CASE WHEN pages IS NULL THEN 'failed' ELSE 'ready' END")
 
     def _exec(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self._lock, self._db:
@@ -66,13 +78,27 @@ class Store:
     def delete_case(self, case_id: int) -> None:
         self._exec("DELETE FROM cases WHERE id=?", (case_id,))
 
-    # files
-    def add_file(self, case_id: int, name: str, kind: str, origin: str) -> int:
-        return self._exec("INSERT INTO files(case_id, name, kind, origin, created_at) VALUES (?,?,?,?,?)",
-                          (case_id, name, kind, origin, time.time())).lastrowid
+    def set_case_title(self, case_id: int, title: str) -> None:
+        self._exec("UPDATE cases SET title=? WHERE id=?", (title, case_id))
 
-    def set_file_ingested(self, file_id: int, pages: int, ingest_ms: int) -> None:
-        self._exec("UPDATE files SET pages=?, ingest_ms=? WHERE id=?", (pages, ingest_ms, file_id))
+    # files
+    def add_file(self, case_id: int, name: str, kind: str, origin: str, size_bytes: int | None = None) -> int:
+        return self._exec("INSERT INTO files(case_id, name, kind, origin, created_at, size_bytes) VALUES (?,?,?,?,?,?)",
+                          (case_id, name, kind, origin, time.time(), size_bytes)).lastrowid
+
+    def set_file_progress(self, file_id: int, progress: str) -> None:
+        self._exec("UPDATE files SET progress=? WHERE id=?", (progress, file_id))
+
+    def set_file_ready(self, file_id: int, pages: int, ingest_ms: int) -> None:
+        self._exec("UPDATE files SET pages=?, ingest_ms=?, status='ready', progress=NULL WHERE id=?",
+                   (pages, ingest_ms, file_id))
+
+    def set_file_failed(self, file_id: int, error: str) -> None:
+        self._exec("UPDATE files SET status='failed', progress=NULL, error=? WHERE id=?", (error, file_id))
+
+    def mark_interrupted_ingests(self) -> int:
+        return self._exec("UPDATE files SET status='failed', progress=NULL, error='interrupted' "
+                          "WHERE status='ingesting'").rowcount
 
     def list_files(self, case_id: int) -> list[dict]:
         return self._rows("SELECT * FROM files WHERE case_id=? ORDER BY id", (case_id,))
@@ -84,6 +110,9 @@ class Store:
     def add_page(self, case_id: int, file_id: int, page_no: int, image_path: str, text: str) -> int:
         return self._exec("INSERT INTO pages(case_id, file_id, page_no, image_path, text) VALUES (?,?,?,?,?)",
                           (case_id, file_id, page_no, image_path, text)).lastrowid
+
+    def delete_pages_of_file(self, file_id: int) -> None:
+        self._exec("DELETE FROM pages WHERE file_id=?", (file_id,))
 
     def list_pages(self, case_id: int) -> list[dict]:
         return self._rows("SELECT id, file_id, page_no, image_path, text FROM pages WHERE case_id=? ORDER BY id",

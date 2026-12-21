@@ -44,7 +44,6 @@ def test_too_many_pages_rejected_without_side_effects(store, pdf_factory):
         ingest_pdf(store, case, file_id, pdf_factory(["p"] * 61))
     assert err.value.pages == 61
     assert store.list_pages(case) == []
-    assert store.list_files(case) == []
     assert not (config.CASES_DIR / str(case) / "files" / str(file_id)).exists()
 
 

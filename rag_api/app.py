@@ -8,22 +8,27 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
 from . import config, index
-from .export import WEB_DIR, case_detail, export_case
-from .ingest import TooManyPages, UnreadablePdf, ingest_pdf, ingest_url
+from .export import WEB_DIR, case_detail
+from .ingest import TooManyPages, UnreadablePdf, check_pdf, ingest_pdf, ingest_url
 from .pipelines import METHODS, Query, run_turn
 from .store import Store
 
 SSE_POLL_S = 0.1
 
 
+EVAL_DIR = config.DATA_DIR / "eval"
+NEW_CHAT = "New chat"
+TITLE_CHARS = 60
+
+
 class NewCase(BaseModel):
-    title: str
+    title: str = NEW_CHAT
     source: str = "ui"
 
 
@@ -54,6 +59,8 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
     app.state.gateway = gateway
     running: dict[int, asyncio.Task] = {}  # turn_id -> task; also keeps background turns from being garbage-collected
     ingesting: dict[int, int] = {}  # case_id -> uploads in progress; questions wait until the index is rebuilt
+    ingest_tasks: set[asyncio.Task] = set()
+    app.state.store.mark_interrupted_ingests()  # a restart killed any ingest that was running
 
     def get_case_or_404(case_id: int) -> dict:
         case = app.state.store.get_case(case_id)
@@ -72,13 +79,25 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
     @app.get("/cases/{case_id}")
     def get_case(case_id: int):
         get_case_or_404(case_id)
-        return case_detail(app.state.store, case_id)
+        return case_detail(app.state.store, case_id, EVAL_DIR)
 
-    @app.get("/cases/{case_id}/export")
-    def export(case_id: int):
-        get_case_or_404(case_id)
-        return HTMLResponse(export_case(app.state.store, case_id),
-                            headers={"Content-Disposition": f'attachment; filename="case-{case_id}.html"'})
+    @app.get("/readme")
+    def readme():
+        return PlainTextResponse((WEB_DIR.parent / "README.md").read_text(), media_type="text/markdown")
+
+    @app.get("/report")
+    def report_en():
+        return _report("report.html")
+
+    @app.get("/report.zh-TW")
+    def report_zh():
+        return _report("report.zh-TW.html")
+
+    def _report(name: str):
+        path = EVAL_DIR / name
+        if not path.exists():
+            raise HTTPException(404, "no report yet")
+        return HTMLResponse(path.read_text())
 
     @app.get("/turns/{turn_id}/query.jpg")
     def query_image(turn_id: int):
@@ -94,54 +113,65 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         shutil.rmtree(_case_dir(case_id), ignore_errors=True)
         return {"ok": True}
 
-    @app.post("/cases/{case_id}/files")
+    async def ingest_in_background(case_id: int, file_id: int, kind: str, source: str) -> None:
+        s, t0 = app.state.store, time.perf_counter()
+        progress = lambda text: s.set_file_progress(file_id, text)  # noqa: E731
+        try:
+            if kind == "pdf":
+                await asyncio.to_thread(ingest_pdf, s, case_id, file_id, Path(source), on_progress=progress)
+            else:
+                await asyncio.to_thread(ingest_url, s, case_id, file_id, source, on_progress=progress)
+            await index.build_case_index(s, app.state.gateway, case_id, on_progress=progress)
+            pages = sum(1 for p in s.list_pages(case_id) if p["file_id"] == file_id)
+            s.set_file_ready(file_id, pages, round((time.perf_counter() - t0) * 1000))
+        except Exception as e:  # the file stays listed as failed until the user deletes it
+            s.delete_pages_of_file(file_id)
+            shutil.rmtree(_case_dir(case_id) / "files" / str(file_id), ignore_errors=True)
+            s.set_file_failed(file_id, str(e) or type(e).__name__)
+        finally:
+            ingesting[case_id] -= 1
+
+    @app.post("/cases/{case_id}/files", status_code=202)
     async def upload(case_id: int, file: UploadFile | None = File(None), url: str | None = Form(None)):
         s = app.state.store
-        get_case_or_404(case_id)
+        case = get_case_or_404(case_id)
         if (file is None) == (url is None):
             raise HTTPException(400, "send exactly one of file or url")
-        if url and not url.startswith(("http://", "https://")):
-            raise HTTPException(400, "url must start with http:// or https://")
-        if file:
+        if url:
+            if not url.startswith(("http://", "https://")):
+                raise HTTPException(400, "url must start with http:// or https://")
+            name, kind, source, size = url, "url", url, None
+        else:
             name = Path(file.filename or "upload").name
             suffix = name.lower().rsplit(".", 1)[-1]
             if suffix not in ("pdf", "html", "htm"):
                 raise HTTPException(400, "only .pdf, .html and .htm files are supported")
-        t0, saved, file_id = time.perf_counter(), None, None
+            saved = _case_dir(case_id) / "uploads" / f"{uuid.uuid4().hex}-{name}"
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_bytes(await file.read())
+            kind, size = ("pdf" if suffix == "pdf" else "html"), saved.stat().st_size
+            # pixelshot takes a plain path for local files; it mangles file:// URLs into a relative path.
+            source = str(saved.resolve())
+            if kind == "pdf":
+                try:
+                    check_pdf(saved)  # reject unreadable or too-long PDFs now, before anything is recorded
+                except (UnreadablePdf, TooManyPages) as e:
+                    saved.unlink(missing_ok=True)
+                    raise HTTPException(413, str(e)) if isinstance(e, TooManyPages) else \
+                        HTTPException(400, "could not read PDF")
+        file_id = s.add_file(case_id, name, kind, source, size)
+        if case["title"] == NEW_CHAT and not s.list_turns(case_id):
+            s.set_case_title(case_id, name[:TITLE_CHARS])
         ingesting[case_id] = ingesting.get(case_id, 0) + 1
-        try:
-            if url:
-                file_id = s.add_file(case_id, url, "url", url)
-                await asyncio.to_thread(ingest_url, s, case_id, file_id, url)
-            else:
-                saved = _case_dir(case_id) / "uploads" / f"{uuid.uuid4().hex}-{name}"
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                saved.write_bytes(await file.read())
-                kind = "pdf" if suffix == "pdf" else "html"
-                file_id = s.add_file(case_id, name, kind, str(saved))
-                if kind == "pdf":
-                    await asyncio.to_thread(ingest_pdf, s, case_id, file_id, saved)
-                else:
-                    # pixelshot takes a plain path for local files; it mangles file:// URLs into a relative path.
-                    await asyncio.to_thread(ingest_url, s, case_id, file_id, str(saved.resolve()))
-            await index.build_case_index(s, app.state.gateway, case_id)
-        except Exception as e:
-            if file_id is not None:  # no half-written file: drop its row, page images and upload
-                s.delete_file(file_id)
-                shutil.rmtree(_case_dir(case_id) / "files" / str(file_id), ignore_errors=True)
-            if saved:
-                saved.unlink(missing_ok=True)
-            if isinstance(e, TooManyPages):
-                raise HTTPException(413, str(e))
-            if isinstance(e, UnreadablePdf):
-                raise HTTPException(400, "could not read PDF")
-            raise
-        finally:
-            ingesting[case_id] -= 1
-        ingest_ms = round((time.perf_counter() - t0) * 1000)
-        pages = sum(1 for p in s.list_pages(case_id) if p["file_id"] == file_id)
-        s.set_file_ingested(file_id, pages, ingest_ms)
-        return {"file_id": file_id, "pages": pages, "ingest_ms": ingest_ms}
+        task = asyncio.create_task(ingest_in_background(case_id, file_id, kind, source))
+        ingest_tasks.add(task)
+        task.add_done_callback(ingest_tasks.discard)
+        return {"file_id": file_id}
+
+    @app.get("/cases/{case_id}/files")
+    def list_files(case_id: int):
+        get_case_or_404(case_id)
+        return app.state.store.list_files(case_id)
 
     @app.delete("/cases/{case_id}/files/{file_id}")
     async def delete_file(case_id: int, file_id: int):
@@ -160,10 +190,12 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
     @app.post("/cases/{case_id}/turns")
     async def ask(case_id: int, text: str | None = Form(None), image: UploadFile | None = File(None)):
         s = app.state.store
-        get_case_or_404(case_id)
+        case = get_case_or_404(case_id)
         text = (text or "").strip() or None
         if text is None and image is None:
             raise HTTPException(400, "send text, an image, or both")
+        if case["title"] == NEW_CHAT:
+            s.set_case_title(case_id, (text or "Image search")[:TITLE_CHARS])
         if ingesting.get(case_id) or not s.list_pages(case_id) or not (_case_dir(case_id) / "image.faiss").exists():
             raise HTTPException(409, "case has no indexed pages yet")
         image_path = None

@@ -24,8 +24,31 @@ async def _case(client, title="c"):
     return (await client.post("/cases", json={"title": title})).json()["id"]
 
 
+class _Done:
+    """Stands in for the upload response once background ingest has finished."""
+
+    def __init__(self, row):
+        self.status_code, self._row = 200, {**row, "file_id": row["id"]}
+
+    def json(self):
+        return self._row
+
+
+async def _wait_file(client, case, file_id, timeout=20.0):
+    for _ in range(int(timeout / 0.05)):
+        row = next(f for f in (await client.get(f"/cases/{case}/files")).json() if f["id"] == file_id)
+        if row["status"] != "ingesting":
+            return row
+        await asyncio.sleep(0.05)
+    raise AssertionError("ingest did not finish")
+
+
 async def _upload(client, case, pdf):
-    return await client.post(f"/cases/{case}/files", files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")})
+    """Upload and, when accepted (202), wait for the background ingest to finish."""
+    resp = await client.post(f"/cases/{case}/files", files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")})
+    if resp.status_code != 202:
+        return resp
+    return _Done(await _wait_file(client, case, resp.json()["file_id"]))
 
 
 async def _sse(client, turn, stop_after=None):
@@ -102,7 +125,9 @@ async def test_html_upload_is_rendered_and_text_extracted(client, store):
     case = await _case(client)
     html = b"<html><body><h1>Zebra handbook</h1><p>unique-marker-7731 lives here.</p></body></html>"
     resp = await client.post(f"/cases/{case}/files", files={"file": ("page.html", html, "text/html")})
-    assert resp.status_code == 200 and resp.json()["pages"] >= 1
+    assert resp.status_code == 202
+    row = await _wait_file(client, case, resp.json()["file_id"], timeout=60)
+    assert row["status"] == "ready" and row["pages"] >= 1
     assert any("unique-marker-7731" in c["text"] for c in store.list_chunks(case))
 
 
@@ -167,9 +192,9 @@ async def test_ask_while_ingesting_is_409(client, pdf_factory, monkeypatch):
     release = threading.Event()
     real = app_module.ingest_pdf
 
-    def slow_ingest(*args):
+    def slow_ingest(*args, **kwargs):
         release.wait(5)
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(app_module, "ingest_pdf", slow_ingest)
     upload = asyncio.create_task(_upload(client, case, pdf_factory(["bravo"], name="second.pdf")))
@@ -178,3 +203,127 @@ async def test_ask_while_ingesting_is_409(client, pdf_factory, monkeypatch):
     release.set()
     await upload
     assert (resp.status_code, resp.json()["detail"]) == (409, "case has no indexed pages yet")
+
+
+async def _post_pdf(client, case, pdf, name=None):
+    return await client.post(f"/cases/{case}/files", files={"file": (name or pdf.name, pdf.read_bytes(), "application/pdf")})
+
+
+async def test_upload_returns_202_then_ready(client, pdf_factory):
+    case = await _case(client)
+    pdf = pdf_factory(["alpha", "bravo"])
+    resp = await _post_pdf(client, case, pdf)
+    assert resp.status_code == 202
+    row = await _wait_file(client, case, resp.json()["file_id"])
+    assert (row["status"], row["pages"], row["size_bytes"], row["progress"]) == ("ready", 2, len(pdf.read_bytes()), None)
+
+
+async def test_progress_is_reported(client, pdf_factory, monkeypatch):
+    case = await _case(client)
+    release, real = threading.Event(), app_module.ingest_pdf
+
+    def slow(store, case_id, file_id, path, on_progress=None):
+        on_progress("text 1/2")
+        release.wait(5)
+        return real(store, case_id, file_id, path, on_progress=on_progress)
+
+    monkeypatch.setattr(app_module, "ingest_pdf", slow)
+    file_id = (await _post_pdf(client, case, pdf_factory(["alpha", "bravo"]))).json()["file_id"]
+    for _ in range(100):
+        row = next(f for f in (await client.get(f"/cases/{case}/files")).json() if f["id"] == file_id)
+        if row["progress"] == "text 1/2":
+            break
+        await asyncio.sleep(0.05)
+    assert row["progress"] == "text 1/2" and row["status"] == "ingesting"
+    release.set()
+    assert (await _wait_file(client, case, file_id))["status"] == "ready"
+
+
+async def test_two_uploads_both_ready_and_409_meanwhile(client, pdf_factory, monkeypatch):
+    case = await _case(client)
+    release, real = threading.Event(), app_module.ingest_pdf
+
+    def slow(*args, **kwargs):
+        release.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "ingest_pdf", slow)
+    ids = [(await _post_pdf(client, case, pdf_factory(["alpha"], name=n))).json()["file_id"] for n in ("a.pdf", "b.pdf")]
+    assert len((await client.get(f"/cases/{case}/files")).json()) == 2
+    blocked = await client.post(f"/cases/{case}/turns", data={"text": "alpha?"})
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "case has no indexed pages yet")
+    release.set()
+    assert [(await _wait_file(client, case, i))["status"] for i in ids] == ["ready", "ready"]
+
+
+async def test_render_failure_marks_file_failed(client, store, pdf_factory, monkeypatch):
+    case = await _case(client)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app_module, "ingest_pdf", boom)
+    file_id = (await _post_pdf(client, case, pdf_factory(["alpha"]))).json()["file_id"]
+    row = await _wait_file(client, case, file_id)
+    assert row["status"] == "failed" and "boom" in row["error"]
+    assert store.list_pages(case) == []
+    assert (await client.delete(f"/cases/{case}/files/{file_id}")).status_code == 200
+    assert (await client.get(f"/cases/{case}/files")).json() == []
+
+
+async def test_interrupted_ingest_marked_failed_on_startup(store):
+    case = store.create_case("c")
+    file_id = store.add_file(case, "x.pdf", "pdf", "upload")
+    create_app(store=store, gateway=FakeGateway())
+    row = store.list_files(case)[0]
+    assert (row["id"], row["status"], row["error"]) == (file_id, "failed", "interrupted")
+
+
+async def test_session_title_from_first_file(client, pdf_factory):
+    case = (await client.post("/cases", json={})).json()["id"]
+    assert (await client.get(f"/cases/{case}")).json()["case"]["title"] == "New chat"
+    await _upload(client, case, pdf_factory(["alpha"]))
+    assert (await client.get(f"/cases/{case}")).json()["case"]["title"] == "doc.pdf"
+
+
+async def test_session_title_from_first_question(client, store, pdf_factory):
+    case = (await client.post("/cases", json={})).json()["id"]
+    await _upload(client, case, pdf_factory(["alpha"]))
+    store.set_case_title(case, "New chat")  # as if the upload had not named it
+    long_q = "What does the architecture diagram on page two show about the indexing stage?"
+    turn = (await client.post(f"/cases/{case}/turns", data={"text": long_q})).json()["turn_id"]
+    await _sse(client, turn)
+    assert (await client.get(f"/cases/{case}")).json()["case"]["title"] == long_q[:60]
+
+
+async def test_readme_and_report_endpoints(client, tmp_path, monkeypatch):
+    readme = await client.get("/readme")
+    assert readme.status_code == 200 and readme.text.startswith("# multi-rag-lab")
+    monkeypatch.setattr(app_module, "EVAL_DIR", tmp_path)
+    missing = await client.get("/report")
+    assert (missing.status_code, missing.json()["detail"]) == (404, "no report yet")
+    (tmp_path / "report.html").write_text("<html>en</html>")
+    (tmp_path / "report.zh-TW.html").write_text("<html>zh</html>")
+    assert (await client.get("/report")).text == "<html>en</html>"
+    assert (await client.get("/report.zh-TW")).text == "<html>zh</html>"
+
+
+async def test_eval_annotations_attached_round_one_only(client, store, tmp_path, monkeypatch):
+    case = (await client.post("/cases", json={"title": "eval-doc", "source": "eval"})).json()["id"]
+    t1, t2 = store.add_turn(case, "q?", None), store.add_turn(case, "q?", None)
+    live_case = await _case(client, "mine")
+    live_turn = store.add_turn(live_case, "hi", None)
+    (tmp_path / "goldset.jsonl").write_text(json.dumps(
+        {"id": "g01", "input_type": "text", "doc_id": "d.pdf", "question": "q?", "gold_pages": [2], "answer": "42"}) + "\n")
+    rows = [{"round": r, "id": "g01", "method": m, "turn_id": t, "case_id": case, "ranked_page_nos": [4, 2],
+             "score": 0.5, "pred": "42"} for r, t in ((1, t1), (2, t2)) for m in ("text", "image", "mix")]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    monkeypatch.setattr(app_module, "EVAL_DIR", tmp_path)
+
+    detail = (await client.get(f"/cases/{case}")).json()
+    assert [t["turn"]["id"] for t in detail["turns"]] == [t1]
+    ev = detail["turns"][0]["turn"]["eval"]
+    assert ev["gold_pages"] == [2] and ev["reference"] == "42"
+    assert ev["methods"]["text"] == {"rank": 2, "score": 0.5, "pred": "42"}
+    live = (await client.get(f"/cases/{live_case}")).json()
+    assert [t["turn"]["id"] for t in live["turns"]] == [live_turn] and "eval" not in live["turns"][0]["turn"]

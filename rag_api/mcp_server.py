@@ -5,7 +5,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from . import config, index
-from .ingest import ingest_pdf, ingest_url
+from .ingest import check_pdf, ingest_pdf, ingest_url
 from .pipelines import METHODS, Query, run_turn
 from .store import Store
 
@@ -30,16 +30,25 @@ def make_tools(store: Store, gw) -> dict:
         t0 = time.perf_counter()
         if source.startswith(("http://", "https://")):
             file_id = store.add_file(case_id, source, "url", source)
-            ingest_url(store, case_id, file_id, source)
+            run = lambda: ingest_url(store, case_id, file_id, source)  # noqa: E731
         else:
             path = _upload_path(source)
             kind = "pdf" if path.suffix.lower() == ".pdf" else "html"
-            file_id = store.add_file(case_id, path.name, kind, "mcp")
-            (ingest_pdf if kind == "pdf" else ingest_url)(store, case_id, file_id, path if kind == "pdf" else str(path))
-        await index.build_case_index(store, gw, case_id)
+            if kind == "pdf":
+                check_pdf(path)
+            file_id = store.add_file(case_id, path.name, kind, "mcp", path.stat().st_size)
+            run = (lambda: ingest_pdf(store, case_id, file_id, path)) if kind == "pdf" else \
+                (lambda: ingest_url(store, case_id, file_id, str(path)))
+        try:
+            run()
+            await index.build_case_index(store, gw, case_id)
+        except Exception as e:
+            store.delete_pages_of_file(file_id)
+            store.set_file_failed(file_id, str(e) or type(e).__name__)
+            raise
         pages = sum(1 for p in store.list_pages(case_id) if p["file_id"] == file_id)
         ingest_ms = round((time.perf_counter() - t0) * 1000)
-        store.set_file_ingested(file_id, pages, ingest_ms)
+        store.set_file_ready(file_id, pages, ingest_ms)
         return {"file_id": file_id, "pages": pages, "ingest_ms": ingest_ms}
 
     async def ask(case_id: int, question: str, image_path: str | None = None, method: str = "all") -> dict:

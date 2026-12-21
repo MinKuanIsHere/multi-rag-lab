@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Callable
 
 from pixelrag_render.backends.pdf import render_pdf
 
@@ -57,36 +58,48 @@ def _tiles(tile_dir: Path) -> list[Path]:
     return [tile_dir / name for name in json.loads((tile_dir / "tiles.json").read_text())["tiles"]]
 
 
-def ingest_pdf(store: Store, case_id: int, file_id: int, pdf_path: Path) -> list[int]:
-    try:
-        pages = _pdf_pages(pdf_path)
-    except UnreadablePdf:
-        store.delete_file(file_id)
-        raise
+def check_pdf(pdf_path: Path) -> int:
+    """Fast validation before accepting an upload: page count, or UnreadablePdf / TooManyPages. No side effects."""
+    pages = _pdf_pages(pdf_path)
     if pages > config.MAX_PAGES:
-        store.delete_file(file_id)
         raise TooManyPages(pages)
+    return pages
+
+
+def _discard(store: Store, case_id: int, file_id: int) -> None:
+    """Undo a partial ingest; the file row stays so the caller can mark it failed."""
+    shutil.rmtree(_file_dir(case_id, file_id), ignore_errors=True)
+    store.delete_pages_of_file(file_id)
+
+
+def ingest_pdf(store: Store, case_id: int, file_id: int, pdf_path: Path,
+               on_progress: Callable[[str], None] | None = None) -> list[int]:
+    progress = on_progress or (lambda _: None)
+    check_pdf(pdf_path)
     out = _file_dir(case_id, file_id)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        tile_dir = render_pdf(pdf_path, out, dpi=config.RENDER_DPI)[0]
+        progress("rendering")
+        tiles = _tiles(render_pdf(pdf_path, out, dpi=config.RENDER_DPI)[0])
         page_ids = []
-        for page_no, image in enumerate(_tiles(tile_dir), 1):
+        for page_no, image in enumerate(tiles, 1):
+            progress(f"text {page_no}/{len(tiles)}")
             text = _pdf_page_text(pdf_path, page_no)
             page_id = store.add_page(case_id, file_id, page_no, str(image), text)
             store.add_chunks(case_id, page_id, chunk_text(text))
             page_ids.append(page_id)
         return page_ids
     except Exception:
-        shutil.rmtree(out, ignore_errors=True)
-        store.delete_file(file_id)
+        _discard(store, case_id, file_id)
         raise
 
 
-def ingest_url(store: Store, case_id: int, file_id: int, url: str) -> list[int]:
+def ingest_url(store: Store, case_id: int, file_id: int, url: str,
+               on_progress: Callable[[str], None] | None = None) -> list[int]:
     out = _file_dir(case_id, file_id)
     out.mkdir(parents=True, exist_ok=True)
     try:
+        (on_progress or (lambda _: None))("rendering")
         subprocess.run(["pixelshot", url, "--output", str(out), "--extract-text"], capture_output=True, check=True,
                        timeout=180)
         tile_dir = next(out.glob("*.png.tiles"))
@@ -101,6 +114,5 @@ def ingest_url(store: Store, case_id: int, file_id: int, url: str) -> list[int]:
             page_ids.append(page_id)
         return page_ids
     except Exception:
-        shutil.rmtree(out, ignore_errors=True)
-        store.delete_file(file_id)
+        _discard(store, case_id, file_id)
         raise

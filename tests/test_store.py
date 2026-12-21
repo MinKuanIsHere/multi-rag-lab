@@ -1,3 +1,5 @@
+import sqlite3
+
 from rag_api.store import Store
 
 
@@ -37,3 +39,19 @@ def test_events_after_returns_in_order(store):
 def test_survives_reopen(tmp_path):
     Store(tmp_path / "rag.db").create_case("kept")
     assert [c["title"] for c in Store(tmp_path / "rag.db").list_cases()] == ["kept"]
+
+
+def test_store_migrates_old_files_table(tmp_path):
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.executescript("""
+      CREATE TABLE cases (id INTEGER PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL, created_at REAL NOT NULL);
+      CREATE TABLE files (id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL, pages INTEGER, ingest_ms INTEGER,
+        created_at REAL NOT NULL);
+      INSERT INTO cases VALUES (1, 'old', 'eval', 0);
+      INSERT INTO files VALUES (1, 1, 'a.pdf', 'pdf', 'upload', 15, 1000, 0);
+    """)
+    db.commit()
+    db.close()
+    rows = Store(tmp_path / "old.db").list_files(1)
+    assert [(r["name"], r["status"], r["pages"]) for r in rows] == [("a.pdf", "ready", 15)]
