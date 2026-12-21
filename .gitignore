@@ -1,0 +1,7 @@
+.env
+*-api-desc.md
+data/
+__pycache__/
+.venv/
+exports/
+.superpowers/
