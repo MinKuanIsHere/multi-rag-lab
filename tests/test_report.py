@@ -68,7 +68,12 @@ def test_models_table():
 
 
 def test_rrf_finding_uses_data():
-    assert "10 of 15" in _text(_report())
+    gold = {"g01": {"id": "g01", "input_type": "text+image", "gold_pages": [2], "question": "q", "doc_id": "d.pdf",
+                    "answer": "1"}}
+    results = [_row(1, "g01", "text+image", "text", [1, 3]), _row(1, "g01", "text+image", "image", [2, 1]),
+               _row(1, "g01", "text+image", "mix", [1, 2])]  # mixed RAG behind image RAG
+    text = _text(build_report(results, gold, ingest_ms={}, textless={"d.pdf": (10, 15)}, run_date="2026-12-21"))
+    assert "10 of 15" in text and "did not combine" in text
 
 
 def test_accuracy_rows_round_one():
@@ -77,6 +82,19 @@ def test_accuracy_rows_round_one():
     assert re.search(r"<td>image</td><td>text</td><td>0\.00</td>", html)
     assert re.search(r"<td>image</td><td>image</td><td>1\.00</td>", html)
     assert "2.0s" in html  # text total latency = median(1000, 1000, 3000, 3000) over all rounds
+
+
+def test_conclusions_follow_the_data():
+    """When text RAG wins and mixed RAG is not behind, the report must not claim the opposite."""
+    gold = {"g01": {"id": "g01", "input_type": "text+image", "gold_pages": [2], "question": "q", "doc_id": "d.pdf",
+                    "answer": "1"}}
+    results = [_row(1, "g01", "text+image", "text", [2, 1], score=1.0),
+               _row(1, "g01", "text+image", "image", [1, 2], score=0.0),
+               _row(1, "g01", "text+image", "mix", [2, 1], score=1.0)]
+    text = _text(build_report(results, gold, ingest_ms={}, textless={"d.pdf": (0, 3)}, run_date="2026-12-21"))
+    assert "Text RAG and Mixed RAG had the highest overall Hit@1" in text
+    assert "did not combine" not in text
+    assert "image retrieval was the most robust" not in text
 
 
 def test_english_report_has_no_cjk():

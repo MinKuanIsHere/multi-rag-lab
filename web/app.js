@@ -237,6 +237,7 @@ async function openCase(id) {
   state.caseId = id;
   setPanel("right", panelOpen("right"));
   const detail = await source.getCase(id);
+  if (id !== state.caseId) return;  // another session was opened while this one loaded
   if (!detail) return openProject();
   $("#view-title").textContent = detail.case.title;
   const views = detail.turns.map((t) => ({ view: turnView(t.turn), events: t.events, turn: t.turn }));
@@ -306,11 +307,13 @@ async function newChat() {
 }
 
 async function uploadFiles(list) {
+  const id = state.caseId;  // every file goes to the session it was dropped on, even if the user switches
+  if (!id) return;
   for (const file of list) {
     const form = new FormData();
     form.append("file", file);
     try {
-      await source.upload(state.caseId, form);
+      await source.upload(id, form);
     } catch (err) {
       alert(`${file.name}: ${err.message}`);
     }
@@ -347,13 +350,16 @@ async function ask(ev) {
   const form = new FormData();
   if (text) form.append("text", text);
   if (image) form.append("image", image);
+  const id = state.caseId;
   let turnId;
   try {
-    ({ turn_id: turnId } = await source.ask(state.caseId, form));
+    ({ turn_id: turnId } = await source.ask(id, form));
   } catch (err) {
     alert(err.message);
     return;
   }
+  loadHistory();
+  if (id !== state.caseId) return;  // the user left this session; the turn still runs and shows when they return
   $("#q-text").value = "";
   $("#q-image").value = "";
   $("#q-image-name").textContent = "";
@@ -363,7 +369,6 @@ async function ask(ev) {
   $("#turns").append(view.el);
   view.el.scrollIntoView({ behavior: "smooth" });
   followTurn(turnId, view);
-  loadHistory();
 }
 
 // ---------------------------------------------------------------- wiring

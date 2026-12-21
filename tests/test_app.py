@@ -308,6 +308,42 @@ async def test_readme_and_report_endpoints(client, tmp_path, monkeypatch):
     assert (await client.get("/report.zh-TW")).text == "<html>zh</html>"
 
 
+async def test_concurrent_ingests_index_every_page(store, pdf_factory):
+    """A slow index build that started first must not overwrite a later build that saw more pages."""
+    gw = FakeGateway()
+    first_build = asyncio.Event()
+    real_embed = gw.embed_multimodal
+
+    async def slow_first_embed(items, *, tags):
+        if not first_build.is_set():
+            first_build.set()
+            await asyncio.sleep(0.6)
+        return await real_embed(items, tags=tags)
+
+    gw.embed_multimodal = slow_first_embed
+    app = create_app(store=store, gateway=gw)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        case = await _case(c)
+        a = (await _post_pdf(c, case, pdf_factory(["alpha"] * 2, name="a.pdf"))).json()["file_id"]
+        await asyncio.wait_for(first_build.wait(), 10)
+        b = (await _post_pdf(c, case, pdf_factory(["bravo"] * 2, name="b.pdf"))).json()["file_id"]
+        assert [(await _wait_file(c, case, f))["status"] for f in (a, b)] == ["ready", "ready"]
+    import numpy as np
+    indexed = set(np.load(config.CASES_DIR / str(case) / "image_ids.npy").tolist())
+    assert indexed == {p["id"] for p in store.list_pages(case)}
+
+
+async def test_interrupted_ingest_pages_removed_on_startup(store):
+    case = store.create_case("c")
+    file_id = store.add_file(case, "x.pdf", "pdf", "upload")
+    store.add_page(case, file_id, 1, "/nonexistent.jpg", "partial")
+    leftovers = config.CASES_DIR / str(case) / "files" / str(file_id)
+    leftovers.mkdir(parents=True)
+    create_app(store=store, gateway=FakeGateway())
+    assert store.list_pages(case) == []
+    assert not leftovers.exists()
+
+
 async def test_eval_annotations_attached_round_one_only(client, store, tmp_path, monkeypatch):
     case = (await client.post("/cases", json={"title": "eval-doc", "source": "eval"})).json()["id"]
     t1, t2 = store.add_turn(case, "q?", None), store.add_turn(case, "q?", None)

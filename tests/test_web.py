@@ -37,6 +37,18 @@ def test_data_access_goes_through_source():
     assert "EventSource(" not in js[:start] + js[end:]
 
 
+def test_async_views_guard_against_session_switch():
+    """After every await that loads a session, the code checks it is still the open session."""
+    js = (WEB / "app.js").read_text()
+    open_case = js[js.index("async function openCase"):js.index("function followTurn")]
+    after_get = open_case[open_case.index("await source.getCase(id)"):]
+    assert after_get.index("if (id !== state.caseId) return;") < after_get.index("replaceChildren")
+    upload = js[js.index("async function uploadFiles"):js.index("async function addUrl")]
+    assert "const id = state.caseId;" in upload and "source.upload(id," in upload
+    ask = js[js.index("async function ask"):js.index("// ---------------------------------------------------------------- wiring")]
+    assert "const id = state.caseId;" in ask and "if (id !== state.caseId) return;" in ask
+
+
 def test_ground_truth_copy_present():
     js = (WEB / "app.js").read_text()
     for text in ("Ground truth", "gold at rank", "gold not in top 5"):

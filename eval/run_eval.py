@@ -18,6 +18,18 @@ OUT = Path("data/eval")
 TIMEOUT = httpx.Timeout(600.0)
 
 
+async def upload_and_wait(client: httpx.AsyncClient, case_id: int, pdf: Path, poll_s: float = 0.5) -> dict:
+    """Upload a PDF (accepted with 202) and wait until its background ingest is ready or failed; returns the file row."""
+    resp = await client.post(f"/cases/{case_id}/files", files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")})
+    resp.raise_for_status()
+    file_id = resp.json()["file_id"]
+    while True:
+        row = next(f for f in (await client.get(f"/cases/{case_id}/files")).json() if f["id"] == file_id)
+        if row["status"] != "ingesting":
+            return row
+        await asyncio.sleep(poll_s)
+
+
 async def _ask(client: httpx.AsyncClient, case_id: int, row: dict) -> tuple[int, list[dict]]:
     data = {"text": row["question"]} if row.get("question") else {}
     files = {}
@@ -57,11 +69,11 @@ async def main(base: str, rounds: int) -> None:
         for doc in docs:
             case_id = (await client.post("/cases", json={"title": f"eval-{Path(doc).stem[:40]}",
                                                          "source": "eval"})).json()["id"]
-            pdf = OUT / "docs" / doc
-            up = await client.post(f"/cases/{case_id}/files", files={"file": (doc, pdf.read_bytes(), "application/pdf")})
-            up.raise_for_status()
-            cases[doc], ingest_ms[doc] = case_id, up.json()["ingest_ms"]
-            print(f"case {case_id}: {doc} ({up.json()['pages']} pages, {up.json()['ingest_ms']} ms)", flush=True)
+            row = await upload_and_wait(client, case_id, OUT / "docs" / doc)
+            if row["status"] != "ready":
+                raise RuntimeError(f"ingest of {doc} failed: {row['error']}")
+            cases[doc], ingest_ms[doc] = case_id, row["ingest_ms"]
+            print(f"case {case_id}: {doc} ({row['pages']} pages, {row['ingest_ms']} ms)", flush=True)
 
         for rnd in range(1, rounds + 1):
             for row in gold:

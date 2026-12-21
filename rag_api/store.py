@@ -106,9 +106,13 @@ class Store:
     def set_file_failed(self, file_id: int, error: str) -> None:
         self._exec("UPDATE files SET status='failed', progress=NULL, error=? WHERE id=?", (error, file_id))
 
-    def mark_interrupted_ingests(self) -> int:
-        return self._exec("UPDATE files SET status='failed', progress=NULL, error='interrupted' "
-                          "WHERE status='ingesting'").rowcount
+    def mark_interrupted_ingests(self) -> list[dict]:
+        """Files left 'ingesting' by a restart become failed, and their partial pages are dropped."""
+        rows = self._rows("SELECT id, case_id FROM files WHERE status='ingesting'")
+        for r in rows:
+            self.delete_pages_of_file(r["id"])
+            self.set_file_failed(r["id"], "interrupted")
+        return rows
 
     def list_files(self, case_id: int) -> list[dict]:
         return self._rows("SELECT * FROM files WHERE case_id=? ORDER BY id", (case_id,))

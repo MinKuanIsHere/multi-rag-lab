@@ -53,9 +53,12 @@ T = {
                             "through the same HTTP API as the demo platform. All three methods share one "
                             "generator, prompt and k; latency is the median of {r} rounds."),
                 ("Results", "{best}"),
-                ("Conclusions", "On this small sample, image retrieval was the most robust single method, while "
-                                "plain RRF fusion was hurt by pages without a text layer. Text RAG was the "
-                                "cheapest and fastest. The differences are observations, not significant results.")],
+                ("Conclusions", "{conclusion} The differences are observations, not significant results.")],
+        "conclusion": "On this small sample, {best} had the highest overall Hit@1 ({score}), and {cheap} was the "
+                      "cheapest per question ({tokens} input tokens).",
+        "rrf_clause": " Plain RRF fusion fell behind the best single method on some input types; Section 4 traces "
+                      "this to pages without a text layer.",
+        "and": " and ",
         "keywords": "<b>Keywords:</b> retrieval-augmented generation; multimodal retrieval; document screenshots; "
                     "reciprocal rank fusion; evaluation",
         "best": "Best Hit@1 per input type: {items}. Median end-to-end time per question: {times}.",
@@ -122,9 +125,7 @@ T = {
                   "built the system. Latency is end-to-end through remote APIs and depends on network and service "
                   "load. One generator and one embedding model per modality were tested.",
         "h_concl": "6 Conclusion",
-        "concl": "In this small personal experiment, retrieving page screenshots was the most reliable way to find the "
-                 "right page, especially for questions that include an image, while text RAG remained the cheapest. "
-                 "Plain RRF is a poor default when many pages have no text layer.",
+        "concl": "In this small personal experiment ({date}): {conclusion}{rrf}",
         "h_cite": "How to cite", "h_refs": "References", "h_app": "Appendix A. Per-question outcomes",
         "app_note": "Round 1. Bold = a gold page. Rank = position of the first gold page in the top 5.",
         "image_only": "(image only)", "doc": "Document", "pages": "Pages", "textless": "Pages without text",
@@ -144,7 +145,10 @@ T = {
                 ("目的", "比較文字 RAG、圖片 RAG 與混合 RAG（reciprocal rank fusion {rrf}）在文字題、圖片題與文字＋圖片題上的檢索準確度、答案品質、延遲與 token 成本。"),
                 ("方法", "使用 MMLongBench-Doc {mmlb} 的 {d} 份英文 PDF、共 {n} 題（4 題文字題，另由證據頁產生 3 題純圖片題與 3 題文字＋圖片題），透過與展示平台相同的 HTTP API 提問。三種方法共用同一個生成模型、prompt 與 k；延遲取 {r} 輪中位數。"),
                 ("結果", "{best}"),
-                ("結論", "在這個小樣本上，圖片檢索是最穩健的單一方法；單純的 RRF 融合會被沒有文字層的頁面拖累。文字 RAG 最便宜也最快。這些差異僅為觀察，不具統計顯著性。")],
+                ("結論", "{conclusion}這些差異僅為觀察，不具統計顯著性。")],
+        "conclusion": "在這個小樣本上，整體 Hit@1 最高的是 {best}（{score}），每題成本最低的是 {cheap}（輸入 {tokens} token）。",
+        "rrf_clause": "單純的 RRF 融合在部分輸入類型上落後於最佳的單一方法；第 4 節說明原因是沒有文字層的頁面。",
+        "and": " 與 ",
         "keywords": "<b>關鍵字：</b>檢索增強生成；多模態檢索；文件截圖；reciprocal rank fusion；評測",
         "best": "各輸入類型 Hit@1 最佳者：{items}。每題端到端時間中位數：{times}。",
         "h_intro": "1 Introduction（簡介）",
@@ -177,7 +181,7 @@ T = {
         "h_limits": "5 Limitations（限制）",
         "limits": "每種輸入類型只有 3～4 題、來自三份文件，因此這裡的差異都不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。",
         "h_concl": "6 Conclusion（結論）",
-        "concl": "在這個小型個人實驗中，檢索頁面截圖是找到正確頁面最可靠的方法，特別是含圖片的問題；文字 RAG 仍是最便宜的選擇。當許多頁面沒有文字層時，單純的 RRF 不是好的預設。",
+        "concl": "在這個小型個人實驗中（{date}）：{conclusion}{rrf}",
         "h_cite": "How to cite（引用方式）", "h_refs": "References（參考文獻）",
         "h_app": "Appendix A. 逐題結果",
         "app_note": "第 1 輪。粗體 = 正確頁。Rank = 第一個正確頁在前 5 名中的位置。",
@@ -323,18 +327,28 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
                          " ".join(f"p.{p}" for p in g["gold_pages"]), *cells])
     app_table = d.table(t["app_note"], ["id", "input", t["question"], t["gold"], *METHODS], app_rows)
 
-    # --- RRF finding (from the data) -------------------------------------------------------------
+    # --- conclusions and the RRF finding, chosen from the data -------------------------------------
+    overall = {m: mean(hit_at_k(r["ranked_page_nos"], gold[r["id"]]["gold_pages"], 1)
+                       for r in first if r["method"] == m) for m in METHODS if any(r["method"] == m for r in first)}
+    top = max(overall.values()) if overall else 0.0
+    cheap = min((m for m in METHODS if per_method[m]), key=lambda m: med(m, "tokens_in"), default="text")
+    conclusion = t["conclusion"].format(
+        best=t["and"].join(METHOD_NAMES[m] for m in METHODS if overall.get(m) == top), score=f"{top:.2f}",
+        cheap=METHOD_NAMES[cheap], tokens=f"{med(cheap, 'tokens_in'):.0f}")
+    # mixed RAG behind the better single method on some input type
+    mix_behind = [x for x in types if ("mix", x) in acc and acc[("mix", x)]["hit"][0] <
+                  max(acc[(m, x)]["hit"][0] for m in ("text", "image") if (m, x) in acc)]
     rrf_text = ""
-    if textless:
+    if textless and mix_behind:
         doc, (n_less, total) = max(textless.items(), key=lambda kv: kv[1][0] / max(kv[1][1], 1))
-        ti = "text+image"
+        x = mix_behind[-1]
         rrf_text = d.fill(t["disc_rrf"], doc=html.escape(doc), n=n_less, total=total,
-                          mix=_f(acc.get(("mix", ti), {}).get("hit", [None])[0]),
-                          image=_f(acc.get(("image", ti), {}).get("hit", [None])[0]))
+                          mix=_f(acc[("mix", x)]["hit"][0]), image=_f(acc.get(("image", x), {}).get("hit", [None])[0]))
+    rrf_clause = t["rrf_clause"] if rrf_text else ""
     cost_text = t["disc_cost"].format(t_tok=f"{med('text', 'tokens_in'):.0f}", t_time=_s(med("text", "total_ms")),
                                       i_tok=f"{med('image', 'tokens_in'):.0f}", m_tok=f"{med('mix', 'tokens_in'):.0f}")
 
-    abstract = "".join(f"<p><b>{k}.</b> {d.fill(v, n=len(gold), d=len(docs), r=rounds, best=t['best'].format(items=best_items, times=times))}</p>"
+    abstract = "".join(f"<p><b>{k}.</b> {d.fill(v, n=len(gold), d=len(docs), r=rounds, conclusion=conclusion + rrf_clause, best=t['best'].format(items=best_items, times=times))}</p>"
                        for k, v in t["abs"])
     refs = "".join(f'<li id="ref-{r["key"]}">{r["text"]} <a href="{r["url"]}">{r["url"]}</a></li>' for r in REFERENCES)
     return f"""<!doctype html><html lang="{t['lang']}"><head><meta charset="utf-8">
@@ -366,7 +380,7 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h3>{t['h_eff']}</h3>{eff_table}{fig_lat}{fig_tin}{fig_tout}{ingest_table}
 <h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p><p>{cost_text}</p>
 <h2>{t['h_limits']}</h2><p>{t['limits']}</p>
-<h2>{t['h_concl']}</h2><p>{t['concl']}</p>
+<h2>{t['h_concl']}</h2><p>{t['concl'].format(date=html.escape(run_date), conclusion=conclusion, rrf=rrf_clause)}</p>
 <h2>{t['h_cite']}</h2><pre>{html.escape(BIBTEX)}</pre>
 <h2>{t['h_refs']}</h2><ol class="refs">{refs}</ol>
 <h2>{t['h_app']}</h2>{app_table}

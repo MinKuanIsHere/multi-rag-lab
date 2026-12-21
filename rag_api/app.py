@@ -60,7 +60,16 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
     running: dict[int, asyncio.Task] = {}  # turn_id -> task; also keeps background turns from being garbage-collected
     ingesting: dict[int, int] = {}  # case_id -> uploads in progress; questions wait until the index is rebuilt
     ingest_tasks: set[asyncio.Task] = set()
-    app.state.store.mark_interrupted_ingests()  # a restart killed any ingest that was running
+    # One index build at a time per case: each build snapshots the case's pages when it starts, so a build that
+    # began earlier must not finish after (and overwrite) one that saw more pages.
+    index_locks: dict[int, asyncio.Lock] = {}
+
+    async def rebuild_index(case_id: int, on_progress=None) -> None:
+        async with index_locks.setdefault(case_id, asyncio.Lock()):
+            await index.build_case_index(app.state.store, app.state.gateway, case_id, on_progress=on_progress)
+
+    for row in app.state.store.mark_interrupted_ingests():  # a restart killed any ingest that was running
+        shutil.rmtree(_case_dir(row["case_id"]) / "files" / str(row["id"]), ignore_errors=True)
 
     def get_case_or_404(case_id: int) -> dict:
         case = app.state.store.get_case(case_id)
@@ -121,7 +130,7 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
                 await asyncio.to_thread(ingest_pdf, s, case_id, file_id, Path(source), on_progress=progress)
             else:
                 await asyncio.to_thread(ingest_url, s, case_id, file_id, source, on_progress=progress)
-            await index.build_case_index(s, app.state.gateway, case_id, on_progress=progress)
+            await rebuild_index(case_id, on_progress=progress)
             pages = sum(1 for p in s.list_pages(case_id) if p["file_id"] == file_id)
             s.set_file_ready(file_id, pages, round((time.perf_counter() - t0) * 1000))
         except Exception as e:  # the file stays listed as failed until the user deletes it
@@ -184,7 +193,7 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         uploads = (_case_dir(case_id) / "uploads").resolve()
         if uploads in Path(row["origin"]).resolve().parents:
             Path(row["origin"]).unlink(missing_ok=True)
-        await index.build_case_index(s, app.state.gateway, case_id)
+        await rebuild_index(case_id)
         return {"ok": True}
 
     @app.post("/cases/{case_id}/turns")
