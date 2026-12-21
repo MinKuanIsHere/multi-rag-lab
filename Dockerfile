@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # poppler for pdftotext/pdfinfo/pdfimages/pdf2image; the rest are headless_shell's runtime libs (from PixelRAG's Dockerfile).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      poppler-utils zstd ca-certificates fonts-liberation fonts-noto-cjk \
+      poppler-utils zstd git ca-certificates fonts-liberation fonts-noto-cjk \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcups2 libdbus-1-3 libdrm2 \
       libfontconfig1 libfreetype6 libgbm1 libglib2.0-0 libgomp1 libgtk-3-0 libnspr4 libnss3 \
       libpango-1.0-0 libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcomposite1 libxcursor1 \
