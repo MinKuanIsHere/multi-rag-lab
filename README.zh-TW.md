@@ -20,6 +20,7 @@
 - [8. 技術決策](#8-技術決策)
 - [9. 驗收標準](#9-驗收標準)
 - [10. 風險](#10-風險)
+- [結果](#結果)
 - [快速開始](#快速開始)
 - [Demo 錄影腳本](#demo-錄影腳本)
 - [設定](#設定)
@@ -42,13 +43,13 @@
 
 ### 要做
 
-- 自建網頁前端：左側 case 歷史清單（≥3）、主畫面三欄並排三種 RAG、串流顯示步驟與耗時、檔案管理。
+- 仿 Open WebUI 的網頁前端：左側為專案頁、報告與對話紀錄，中間三欄並排三種 RAG、串流顯示步驟與耗時，右側為每個對話的檔案欄。
 - 每個 case 的檔案與索引互相隔離；同一個 case 內可追問，每題獨立檢索。
 - 答案除文字外，附命中頁面的截圖（可以直接以圖回答）。
 - RAG 服務與前端解耦：同一服務提供 HTTP（給前端／評測）與 MCP（給任何 agent）。
 - LiteLLM 作為所有模型呼叫的閘道，用它的 UI 呈現 token、延遲、呼叫統計。
 - 一鍵評測腳本：MMLongBench-Doc 子集 + 自動產生的圖片題，輸出 `report.html`。
-- 每個 case 可匯出成單一 HTML 檔，離線重播，作為作品集 demo。
+- 一個唯讀的單一 HTML 展示版（專案、報告、評測 case），放上 GitHub Pages。
 - 加分項：同一個 MCP 接到 Hermes Desktop 示範一次。
 
 ### 不做（這版）
@@ -125,7 +126,7 @@ flowchart LR
 
 | 元件 | 職責 | 不做 |
 |---|---|---|
-| **Web UI** | case 管理、上傳、提問、三欄串流顯示、歷史回看、匯出 | 不直接呼叫模型 |
+| **Web UI** | 專案頁、報告、對話紀錄、含進度的上傳、提問、三欄串流顯示 | 不直接呼叫模型 |
 | **rag-api** | 唯一的業務邏輯：ingest、三條 pipeline、儲存、SSE 串流；同時提供 HTTP 與 MCP 兩種入口 | 不含 agent 迴圈（固定流程） |
 | **LiteLLM** | 統一模型閘道；記錄每次呼叫的 token、延遲、metadata；提供 Admin UI | — |
 | **圖片 embedding** | OpenRouter `voyage-multimodal-3.5`：把頁面截圖／查詢圖片轉向量 | — |
@@ -212,46 +213,43 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ## 5. 前端顯示設計
 
-### 5.1 版面
+### 5.1 版面（深色、仿 Open WebUI）
 
 ```
-┌────────────┬──────────────────────────────────────────────────────────────┐
-│ Cases  [+] │ Case #3  檔案: [pixelrag.pdf ✕] [+上傳檔案] [+URL]   [匯出HTML] │
-│────────────│──────────────────────────────────────────────────────────────│
-│ ● #3 架構圖 │ Q1: 找到架構圖  🖼 架構圖.png                                    │
-│ ○ #2 表格   ├────────────────────┬────────────────────┬────────────────────┤
-│ ○ #1 測試   │ 文字 RAG            │ 圖片 RAG            │ 混合 RAG            │
-│ ○ eval-03  │ ✓ caption   1.5s   │ ✓ embed     0.4s   │ ✓ caption   1.4s   │
-│ ○ eval-02  │ ✓ embed     0.3s   │ ✓ retrieve  30ms   │ ✓ embed     0.5s   │
-│   …        │ ✓ retrieve  40ms   │   [p.2][p.3][p.7]  │ ✓ retrieve+RRF 70ms│
-│            │   [p.5][p.3][p.2]  │ ⟳ generate…        │   [p.2][p.5][p.3]  │
-│            │ ✓ generate  2.1s   │ 第2頁即為此架構圖▌    │ ✓ generate  3.0s   │
-│            │ 第5頁描述了…         │                    │ 架構圖在第2頁，…      │
-│            │ 812↑ 210↓ tok 4.0s │                    │ 2.2k↑ 240↓ tok 5.1s│
-│            │──── Q2: 追問… ──────│────────────────────│────────────────────│
-├────────────┴────────────────────┴────────────────────┴────────────────────┤
-│            [輸入問題…]                                   [📎圖片] [送出]     │
-└───────────────────────────────────────────────────────────────────────────┘
+┌─ 左（可收合）────────┬──────────────── 中間 ─────────────────┬─ 右（可收合）────────┐
+│ multi-rag-lab     «  │ eval-0e94…                   [Files «] │ Files             »  │
+│ ◆ multi-rag-lab      │ 09:15  According to the chart on p.14… │ 0e94….pdf         ×  │
+│ ◆ Report             │ Ground truth: p.14 · answer "21%"      │ 1.3 MB · 15 pages    │
+│ [+ New chat]         │ ┌ Text RAG ─┬ Image RAG ┬ Mixed RAG ┐  │ ready · 10.8s        │
+│ History              │ │ steps     │ steps     │ steps     │  │                      │
+│   pixelrag-paper.pdf │ │ × 未進前5 │ ✓ 第1名   │ × 未進前5 │  │ paper.pdf            │
+│   eval-2310… [eval]  │ │ 縮圖      │ 縮圖      │ 縮圖      │  │ … indexing 48/289    │
+│   eval-0e94… [eval]  │ │ markdown  │ markdown  │ markdown  │  │                      │
+│   eval-GPL…  [eval]  │ └───────────┴───────────┴───────────┘  │ [拖曳 PDF/HTML 到此] │
+│                      │ (🖼) 輸入問題…                   Send  │ [Browse] [+ URL]     │
+└──────────────────────┴────────────────────────────────────────┴──────────────────────┘
 ```
+
+（介面文字為英文。）
 
 ### 5.2 行為
 
 | 區域 | 行為 |
 |---|---|
-| 左欄 case 清單 | 新到舊；`[+]` 建新 case；評測產生的 case 標 `eval-xx`；點擊載入該 case 全部歷史（重播儲存的事件）。至少可顯示 3 筆並可捲動。 |
-| 檔案列 | 上傳 PDF/HTML、貼 URL；上傳後顯示 ingest 進度與耗時；`✕` 刪除檔案；`[匯出HTML]` 見 §5.3。 |
-| 三欄 | 固定順序 text / image / mix；每欄：步驟清單（工具名 + 耗時，進行中顯示 ⟳）→ 命中頁縮圖（點開放大）→ 串流答案 → 合計 token 與總耗時。 |
-| 追問 | 同一 case 下方接續新 turn，三欄同步延伸。 |
-| 輸入列 | 文字框 + 附圖片按鈕；文字、圖片可單獨或同時送出。 |
+| 左側欄 | 可收合。「multi-rag-lab」（顯示本 README 與架構圖）、「Report」（學術格式報告，英文／繁中切換）、「+ New chat」，以及 **History**：所有對話新到舊，評測 case 帶 `eval` 標記。 |
+| 對話畫面 | 每個問題顯示時間戳、問題與查詢圖片；三欄固定順序 text / image / mix，各有步驟（工具名 + 耗時，執行中顯示 `…`）、命中頁縮圖（點開放大）、以 markdown 呈現的答案（經 DOMPurify 過濾）、token 與總耗時。追問接在下方。 |
+| 評測 case | 另顯示 **Ground truth**（正確頁、標準答案），每欄「✓ gold at rank N」或「× gold not in top 5」、正確頁縮圖加綠框、答案分數與評分模型抽出的答案。只顯示第 1 輪。 |
+| 輸入框 | 只接受文字及／或圖片（只放圖片 = 以圖搜圖）。 |
+| 右側欄 | 可收合，只在對話畫面出現：本對話的檔案，顯示大小、頁數、處理時間，解析中顯示即時進度（rendering → text i/N → indexing i/N）；可按鈕或拖曳上傳 PDF/HTML、加入 URL；失敗的檔案會留著並顯示錯誤，直到手動刪除。 |
+| 新對話標題 | 第一個問題；若先上傳檔案，則為檔名。 |
 
-技術：純 HTML + JS + SSE，無建置步驟。
+技術：純 HTML + JS + SSE，無建置步驟；marked、DOMPurify、mermaid 放在 `web/vendor/`。
 
-### 5.3 靜態 demo 匯出
+### 5.3 唯讀展示版（GitHub Pages）
 
-- 每個 case 可匯出成**單一 HTML 檔**（`exports/case-<id>.html`）：同一套版面與樣式，資料（事件紀錄）與頁面縮圖以內嵌方式放入檔案，不需後端即可打開。
-- 打開時按原時間間隔重播串流效果（可切換「直接顯示全部」），可放上 GitHub Pages 當作品集展示。
-- 實作方式：前端渲染只吃「事件陣列」，線上模式從 SSE 取得、離線模式從內嵌 JSON 取得——同一份程式碼。
-- 評測 case 含 MMLongBench 頁面截圖（CC BY-NC），公開時需附出處，見[資料出處與授權](#資料出處與授權)。
+- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 7 MB）：同一套介面的靜態模式，內含本 README、中英兩份報告與 3 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI。
+- 對話、上傳、URL、New chat 皆停用，上方橫幅寫明「Read-only showcase — live chat runs locally」。點開 case 會依原時間重播（可按「Show all」直接顯示全部）。
+- 不包含自己開的對話。評測縮圖來自 MMLongBench（CC BY-NC 4.0），橫幅註明出處。
 
 ---
 
@@ -283,12 +281,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ### 6.4 報告 `report.html`
 
-輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同。
-
-1. 總表：method × 輸入類型 的 Hit@1/3/5、MRR、答案分數。
-2. 效率表：各 method 的 step 耗時中位數、token 中位數；ingest 時間。
-3. 逐題明細：問題、正確頁、三欄各自 top-5 頁（命中標記）、答案與分數、連到 UI 中的 eval case。
-4. 限制說明：樣本數小，結論為案例觀察，不做顯著性宣稱。
+輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 5–7、Figure 2–7，皆為內嵌 SVG）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
 
 ---
 
@@ -336,7 +329,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 | 向量儲存 | **定案** | FAISS（與 PixelRAG 相同函式庫）。每個 case 向量數 <100，用 `IndexFlatIP`（精確搜尋）；不用 PixelRAG 預設的 IVF——IVF 為百萬級資料設計，小資料下可能漏找。 |
 | 前端技術 | **定案** | 純 HTML + JS + SSE，無建置步驟；同一份 HTML 也用來輸出靜態 demo（§5.3） |
 | 後端 | **定案** | Python 3.12 + FastAPI；MCP 用官方 Python SDK 2.x（`MCPServer`）；PixelRAG 釘在 GitHub commit `3991036`（PyPI 0.4.0 沒有 `pixelshot --extract-text`） |
-| 頁面圖片 | **定案** | `render_pdf` 輸出 JPEG（非 PNG），縮圖與匯出都用 JPEG |
+| 頁面圖片 | **定案** | `render_pdf` 輸出 JPEG（非 PNG），縮圖與展示版都用 JPEG |
 | 上限 | **定案** | 單一 PDF 最多 60 頁（超過回 413）；查詢圖片最多 25MP；每次檢索取 5 頁（算 Hit@5/MRR），生成只用前 3 頁 |
 
 ### 已驗證事實（2026-12-21 探測）
@@ -356,22 +349,40 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 4. 串流：每一步顯示工具名與耗時（進行中有狀態），答案逐字出現；一欄失敗不影響其他欄。
 5. 答案附 top-k 命中頁截圖縮圖（可放大）＋文字說明；同一 case 可追問，每題獨立檢索。
 6. 左側 case 清單 ≥3 筆，重新整理頁面或重啟服務後仍在，點擊可完整回看（重播，不重跑模型）。
+7. 左右兩側欄皆可收合；左側提供專案頁（README 與架構圖）、報告與對話紀錄。
+8. 右側欄列出本對話的檔案（大小、頁數、處理時間、即時進度）；上傳立即回應，解析在背景進行。
+9. 每個問題顯示時間戳；答案以過濾過的 markdown 呈現。
+10. 評測 case 顯示 ground truth、各方法正確頁排名與答案分數；自己開的對話不顯示。
 
 **評測**
 
-7. 黃金集約 10 題（文字 4、純圖片 3、文字＋圖片 3），每題含正確頁；非純圖片題含標準答案。
-8. 一個指令跑完 10 題 × 3 method（走與 UI 相同的 HTTP API），延遲重跑 3 輪，產出 `report.html`，依 method × 輸入類型列出 Hit@1/3/5、MRR、答案分數、各 step 延遲中位數、token。
-9. 評測產生的 case（每份文件一個）出現在左側清單（`eval-xx`），可點進去逐題看過程。
+11. 黃金集約 10 題（文字 4、純圖片 3、文字＋圖片 3），每題含正確頁；非純圖片題含標準答案。
+12. 一個指令跑完 10 題 × 3 method（走與 UI 相同的 HTTP API），延遲重跑 3 輪，產出學術格式報告（英文與繁體中文），參考文獻經查核。
+13. 評測產生的 case（每份文件一個）出現在 History，可點進去逐題看過程。
 
 **可觀測性與 demo**
 
-10. LiteLLM UI 可依 `method`、`stage` 篩選呼叫，看到 token 與延遲。
-11. 錄影腳本：3 個 case 各示範一種輸入類型，總長約 3 分鐘。
-12. 任一 case 可匯出為單一 HTML 檔，離線打開能重播串流並顯示證據縮圖。
+14. LiteLLM UI 可依 `method`、`stage` 篩選呼叫，看到 token 與延遲。
+15. 錄影腳本：3 個 case 各示範一種輸入類型，總長約 3 分鐘。
+16. 唯讀單一檔案展示版（`docs/index.html`）不需後端即可在 GitHub Pages 開啟。
 
 **加分**
 
-13. Hermes Desktop 透過 MCP 對同一個 rag-api 建 case、提問並取得結果。
+17. Hermes Desktop 透過 MCP 對同一個 rag-api 建 case、提問並取得結果。
+
+---
+
+## 結果
+
+資料來自 `data/eval/results.jsonl`（2026-12-21；準確度取第 1 輪，延遲取 3 輪中位數）。完整內容見平台內的 Report 或 `data/eval/report.zh-TW.html`。
+
+| 方法 | 文字題 Hit@1 / 答案分數 | 純圖片題 Hit@1 / Hit@5 | 文字＋圖片題 Hit@1 / 答案分數 | 每題耗時 | 輸入 token |
+|---|---|---|---|---|---|
+| 文字 RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.00 | **2.6 秒** | **650** |
+| 圖片 RAG | **0.75 / 0.50** | 0.67 / 1.00 | **1.00 / 0.62** | 4.6 秒 | 2306 |
+| 混合 RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.28 | 5.0 秒 | 2778 |
+
+**發現：單純的 RRF 會輸在沒有文字層的頁面。** 那份簡報 15 頁中有 10 頁沒有文字層，3 題文字＋圖片題的正確頁都在其中。這些頁面不會進入文字排名，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數，而兩份排名都有的頁面得到兩項而排在前面：圖片 RAG 把正確頁排第 1，混合 RAG 卻把它擠出前 5 名。文字 RAG 仍是最便宜、最快的。每種輸入類型只有 3～4 題，這些是觀察，不具統計顯著性。
 
 ---
 
@@ -421,9 +432,17 @@ docker compose run --rm rag-api python -m eval.run_eval --base http://rag-api:80
 docker compose run --rm --no-deps rag-api python -m eval.report           # -> data/eval/report.html 與 report.zh-TW.html
 ```
 
-評測建立的 case 會以 `eval` 標記出現在平台左側清單。
+評測建立的 case 會以 `eval` 標記出現在 History；報告會出現在平台的「Report」頁。
 
-**查看 HTML 成果**：`report.html`、`report.zh-TW.html` 與匯出的 `case-<id>.html` 都是獨立檔案，直接用瀏覽器打開即可，不需要伺服器。在 WSL 可用 `explorer.exe data/eval/report.html`，或在 Windows 開啟 `\\wsl$\<發行版>\<路徑>\data\eval\report.html`。
+**展示版（GitHub Pages）**：
+
+```bash
+docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html（單一檔案，約 7 MB）
+```
+
+commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a branch → `main`、資料夾 `/docs`。
+
+**查看 HTML 成果**：`docs/index.html`、`report.html`、`report.zh-TW.html` 都是獨立檔案，直接用瀏覽器打開即可，不需要伺服器。在 WSL 可用 `explorer.exe docs/index.html`，或在 Windows 開啟 `\\wsl$\<發行版>\<路徑>\docs\index.html`。
 
 **接上 Hermes（加分項）**：`hermes mcp add`，URL 填 `http://localhost:8001/mcp`。MCP 的 `ingest` / `ask` 只讀 `data/uploads/` 底下的檔案（或 http(s) 網址），請先把 PDF 放進該資料夾。
 
@@ -435,10 +454,10 @@ docker compose run --rm --no-deps rag-api python -m eval.report           # -> d
 
 約 3 分鐘，事先 `docker compose up -d` 並確認 smoke 全 PASS。
 
-1. **文字問題（約 1 分鐘）**：左側 `+` 建 case「PixelRAG 論文」→ 上傳 PixelRAG 論文 PDF（畫面顯示解析頁數與耗時）→ 問「PixelRAG 的架構圖在哪裡？描述它的流程」。三欄同時串流步驟與耗時，比較各欄命中的頁面縮圖，點開縮圖放大。
-2. **以圖搜圖（約 1 分鐘）**：同一個 case，不輸入文字，只附上架構圖截圖送出。說明文字 RAG 需要先 `caption`（把圖轉成文字）才能檢索，對照圖片 RAG 直接以圖找頁。
+1. **文字問題（約 1 分鐘）**：按「+ New chat」→ 把 PixelRAG 論文 PDF 拖到右側欄（看 rendering → text → indexing 進度，完成後顯示大小、頁數與耗時）→ 問「PixelRAG 的架構圖在哪裡？描述它的流程」。三欄同時串流步驟與耗時，比較各欄命中的頁面縮圖，點開縮圖放大。
+2. **以圖搜圖（約 1 分鐘）**：同一個對話，不輸入文字，只附上架構圖截圖送出。說明文字 RAG 需要先 `caption`（把圖轉成文字）才能檢索，對照圖片 RAG 直接以圖找頁。
 3. **文字＋圖片（約 40 秒）**：附同一張圖並問「這張圖中的 embedding 步驟用什麼模型？」，看混合 RAG 的 RRF 融合結果。
-4. **收尾（約 20 秒）**：切到 LiteLLM UI，用 tag `method:image` 篩選剛才的呼叫，展示 token 與延遲；回平台按「匯出HTML」，打開離線檔案展示重播。
+4. **收尾（約 20 秒）**：打開一個 `eval` case 展示 ground truth 與排名，再到 Report 頁（Figure 2–7），最後切到 LiteLLM UI 用 tag `method:image` 篩選，展示 token 與延遲。
 
 ---
 

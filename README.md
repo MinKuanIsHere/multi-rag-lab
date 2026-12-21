@@ -19,6 +19,7 @@ A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an 
 - [8. Technical decisions](#8-technical-decisions)
 - [9. Acceptance criteria](#9-acceptance-criteria)
 - [10. Risks](#10-risks)
+- [Results](#results)
 - [Quick start](#quick-start)
 - [Demo script](#demo-script)
 - [Configuration](#configuration)
@@ -40,13 +41,13 @@ A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an 
 
 ### In scope
 
-- A web frontend: case history on the left (at least 3), the three methods in three columns, streamed steps and timings, and file management.
+- A web frontend in the style of Open WebUI: project page, report and session history on the left, the three methods in three columns, streamed steps and timings, and a per-session file panel on the right.
 - Cases are isolated from each other (files and indices). Follow-up questions within a case are allowed. Each question is retrieved independently.
 - Answers show the screenshots of the pages they found, not only text.
 - The RAG service is decoupled from the frontend: it serves HTTP (frontend, evaluation) and MCP (any agent).
 - LiteLLM is the gateway for every model call; its UI shows tokens, latency and calls.
 - A one-command evaluation on a MMLongBench-Doc subset plus generated image questions, producing `report.html`.
-- Any case exports to a single HTML file that replays offline, for the portfolio.
+- A read-only single-file showcase of the project, report and evaluation cases for GitHub Pages.
 - Bonus: the same MCP server used from Hermes Desktop.
 
 ### Out of scope (this version)
@@ -123,7 +124,7 @@ flowchart LR
 
 | Component | Does | Does not |
 |---|---|---|
-| **Web UI** | Case management, upload, questions, three streaming columns, history, export | Call models directly |
+| **Web UI** | Project page, report, session history, uploads with progress, questions, three streaming columns | Call models directly |
 | **rag-api** | All logic: ingest, three pipelines, storage, SSE streaming | Run an agent loop (pipeline is fixed) |
 | **mcp** | The same core exposed as MCP tools (`create_case`, `ingest`, `ask`) | — |
 | **LiteLLM** | Single model gateway; records tokens, latency and metadata per call; admin UI | — |
@@ -192,7 +193,7 @@ One SSE stream per turn; events of the three methods interleave and each carries
 {"type":"error","method":"text","step":"generate","message":"..."}
 ```
 - A failure in one column does not affect the others.
-- A turn runs as a background task that appends events to SQLite; the SSE stream, history and export all read that log. Closing the browser does not stop a turn, and a reconnect resumes from `Last-Event-ID`.
+- A turn runs as a background task that appends events to SQLite; the SSE stream, history and the showcase all read that log. Closing the browser does not stop a turn, and a reconnect resumes from `Last-Event-ID`.
 
 ---
 
@@ -214,45 +215,41 @@ results (turn_id, method, answer, retrieved_pages_json, tokens_in, tokens_out, t
 
 ## 5. Frontend
 
-### 5.1 Layout
+### 5.1 Layout (dark, Open WebUI-like)
 
 ```
-┌────────────┬──────────────────────────────────────────────────────────────┐
-│ Cases  [+] │ PixelRAG paper  [pixelrag.pdf ×] [+ Upload] [+ URL] [Export] │
-│────────────│──────────────────────────────────────────────────────────────│
-│ ● #3 arch  │ Q1: find the architecture diagram  🖼 diagram.png             │
-│ ○ #2 table ├────────────────────┬────────────────────┬────────────────────┤
-│ ○ #1 test  │ Text RAG           │ Image RAG          │ Mixed RAG          │
-│ ○ eval …   │ ✓ caption   1.5s   │ ✓ embed_query 0.4s │ ✓ caption   1.4s   │
-│            │ ✓ embed_query 0.3s │ ✓ retrieve  30ms   │ ✓ embed_query 0.5s │
-│            │ ✓ retrieve  40ms   │   [p.2][p.3][p.7]  │ ✓ retrieve  70ms   │
-│            │   [p.5][p.3][p.2]  │ ⟳ generate…        │   [p.2][p.5][p.3]  │
-│            │ ✓ generate  2.1s   │ Page 2 shows the▌  │ ✓ generate  3.0s   │
-│            │ Page 5 describes…  │                    │ The diagram is on… │
-│            │ 812↑ 210↓ tok 4.0s │                    │ 2.2k↑ 240↓ tok 5.1s│
-├────────────┴────────────────────┴────────────────────┴────────────────────┤
-│            [Ask a question…]                          [📎 Image] [Send]    │
-└───────────────────────────────────────────────────────────────────────────┘
+┌─ left (collapsible) ─┬──────────────── centre ─────────────────┬─ right (collapsible) ─┐
+│ multi-rag-lab     «  │ eval-0e94…                    [Files «] │ Files              »  │
+│ ◆ multi-rag-lab      │ 09:15  According to the chart on p.14…  │ 0e94….pdf          ×  │
+│ ◆ Report             │ Ground truth: p.14 · answer "21%"       │ 1.3 MB · 15 pages     │
+│ [+ New chat]         │ ┌ Text RAG ─┬ Image RAG ─┬ Mixed RAG ┐  │ ready · 10.8s         │
+│ History              │ │ steps     │ steps      │ steps     │  │                       │
+│   pixelrag-paper.pdf │ │ × not top5│ ✓ rank 1   │ × not top5│  │ paper.pdf             │
+│   eval-2310… [eval]  │ │ thumbs    │ thumbs     │ thumbs    │  │ … indexing 48/289     │
+│   eval-0e94… [eval]  │ │ markdown  │ markdown   │ markdown  │  │                       │
+│   eval-GPL…  [eval]  │ └───────────┴────────────┴───────────┘  │ [Drop PDF/HTML here]  │
+│                      │ (🖼) Ask about this session's docs… Send │ [Browse] [+ URL]      │
+└──────────────────────┴─────────────────────────────────────────┴───────────────────────┘
 ```
 
 ### 5.2 Behaviour
 
 | Area | Behaviour |
 |---|---|
-| Case list | Newest first; `+` creates a case; evaluation cases are tagged `eval`; clicking replays the stored events of that case. |
-| File bar | Upload PDF/HTML or add a URL; shows ingest pages and time; `×` deletes a file; Export downloads the case as HTML. |
-| Columns | Fixed order text / image / mix. Each: steps (tool + time, ⟳ while running) → page thumbnails (click to enlarge) → streamed answer → tokens and total time. |
-| Follow-ups | New turns append below; the three columns continue. |
-| Input | Text box plus image attachment; either or both. |
+| Left sidebar | Collapsible. "multi-rag-lab" (this README, rendered, with the diagram), "Report" (the academic report, English or Traditional Chinese), "+ New chat", then **History**: every session newest first; the evaluation cases carry an `eval` tag. |
+| Session view | Per question: timestamp, question, query image; three columns in fixed order text / image / mix, each with steps (tool + time, `…` while running), page thumbnails (click to enlarge), the answer rendered as markdown (sanitised with DOMPurify), tokens and total time. Follow-ups append below. |
+| Evaluation cases | Also show a **Ground truth** box (gold pages, reference answer), per column "✓ gold at rank N" or "× gold not in top 5", a green border on the gold thumbnail, and the answer score with the judge-extracted answer. Only round 1 is shown. |
+| Composer | Text and/or an image only (an image alone = search by image). |
+| Right sidebar | Collapsible, sessions only: the session's files with size, pages, ingest time, and live progress while ingesting (rendering → text i/N → indexing i/N); upload PDF/HTML by button or drag-and-drop, or add a URL; failed files stay listed with their error until deleted. |
+| New session title | The first question, or the first file name if a file comes first. |
 
-Plain HTML + JS + SSE, no build step.
+Plain HTML + JS + SSE, no build step; marked, DOMPurify and mermaid are vendored in `web/vendor/`.
 
-### 5.3 Static demo export
+### 5.3 Read-only showcase (GitHub Pages)
 
-- Any case exports to **one HTML file** (`case-<id>.html`): same layout and styles, with events and page thumbnails embedded, so it opens without a server.
-- It replays the stream with the recorded timing ("Show all" skips ahead), suitable for GitHub Pages.
-- The renderer only consumes an event array: from SSE when live, from embedded JSON when offline. Same code.
-- Evaluation cases contain MMLongBench page images (CC BY-NC): credit the source when publishing.
+- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~7 MB): the same app in static mode with this README, both reports and the three evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs.
+- Chat, upload, URL and New chat are disabled and a banner says "Read-only showcase — live chat runs locally". Opening a case replays it with the recorded timing ("Show all" skips ahead).
+- Live sessions are not included. Evaluation thumbnails come from MMLongBench (CC BY-NC 4.0); the banner credits the source.
 
 ---
 
@@ -284,11 +281,7 @@ Plain HTML + JS + SSE, no build step.
 
 ### 6.4 Report
 
-`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese):
-1. Accuracy: Hit@1/3/5, MRR and answer score per method × input type.
-2. Efficiency: median step times and tokens per method; ingest times.
-3. Per-question detail: question, gold page, each method's top 5 (hits marked), answer and score, link to the case in the UI.
-4. Limitations: small sample, a case study, no significance claims.
+`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 5–7, Figures 2–7 as inline SVG); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
 
 ---
 
@@ -334,7 +327,7 @@ Plain HTML + JS + SSE, no build step.
 | PDF text | poppler `pdftotext`, per page. |
 | HTML/URL | PixelRAG `pixelshot` (Chromium); demo only. |
 | Vector store | FAISS (same library as PixelRAG), `IndexFlatIP` (exact). PixelRAG's default IVF index is built for millions of vectors and can miss results on <100. |
-| Frontend | Plain HTML + JS + SSE, no build step; the same page is the offline export. |
+| Frontend | Plain HTML + JS + SSE, no build step; vendored marked 18.4.2, DOMPurify 3.5.2, mermaid 13.0.0; the same page in static mode is the showcase. Method colours: validated categorical slots blue / orange / aqua (the earlier green/orange pair failed colour-blind separation). |
 | Backend | Python 3.12 + FastAPI; MCP with the official Python SDK 2.x (`MCPServer`); PixelRAG pinned to GitHub commit `3991036` (the 0.4.0 wheel lacks `pixelshot --extract-text`). |
 | Limits | ≤ 60 pages per PDF (413 above); query images ≤ 25 MP; 5 pages retrieved (for Hit@5/MRR), 3 sent to the generator. |
 
@@ -356,22 +349,40 @@ Plain HTML + JS + SSE, no build step.
 4. Streaming: every step shows its tool and time (with a running state); the answer streams token by token; one failing column does not affect the others.
 5. Answers show top-k page thumbnails (click to enlarge) plus text; follow-ups are allowed and retrieved independently.
 6. The case list holds at least 3 cases and survives a page reload or service restart; clicking one replays it fully (no model calls).
+7. Both sidebars collapse; the left one offers the project page (README with diagram), the report and the session history.
+8. The right sidebar lists the session's files with size, pages, ingest time and live progress; uploads return immediately and ingest in the background.
+9. Every question shows a timestamp; answers render as sanitised markdown.
+10. Evaluation cases show ground truth, per-method gold rank and answer score; live sessions do not.
 
 **Evaluation**
 
-7. A goldset of ~10 questions (4 text, 3 image, 3 text + image), each with gold pages; reference answers for the non-image ones.
-8. One command runs 10 questions × 3 methods through the same HTTP API as the UI, 3 rounds for latency, and produces `report.html` with Hit@1/3/5, MRR, answer score, median step latency and tokens per method × input type.
-9. Evaluation cases (one per document) appear in the case list and can be opened question by question.
+11. A goldset of ~10 questions (4 text, 3 image, 3 text + image), each with gold pages; reference answers for the non-image ones.
+12. One command runs 10 questions × 3 methods through the same HTTP API as the UI, 3 rounds for latency, and produces an academic-format report (English and Traditional Chinese) with verified references.
+13. Evaluation cases (one per document) appear in the History and can be opened question by question.
 
 **Observability and demo**
 
-10. LiteLLM UI filters calls by `method` and `stage`, with tokens and latency.
-11. A demo script: three cases, one per input type, about 3 minutes.
-12. Any case exports to one HTML file that replays offline with thumbnails.
+14. LiteLLM UI filters calls by `method` and `stage`, with tokens and latency.
+15. A demo script: three cases, one per input type, about 3 minutes.
+16. A read-only single-file showcase (`docs/index.html`) opens on GitHub Pages without a backend.
 
 **Bonus**
 
-13. Hermes Desktop creates a case, ingests and asks through MCP against the same core.
+17. Hermes Desktop creates a case, ingests and asks through MCP against the same core.
+
+---
+
+## Results
+
+From `data/eval/results.jsonl` (2026-12-21; accuracy from round 1, latency medians over 3 rounds). Full write-up: the in-app Report or `data/eval/report.html`.
+
+| Method | Text Q Hit@1 / answer | Image Q Hit@1 / Hit@5 | Text+image Q Hit@1 / answer | Time per question | Input tokens |
+|---|---|---|---|---|---|
+| Text RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.00 | **2.6 s** | **650** |
+| Image RAG | **0.75 / 0.50** | 0.67 / 1.00 | **1.00 / 0.62** | 4.6 s | 2306 |
+| Mixed RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.28 | 5.0 s | 2778 |
+
+**Finding — plain RRF loses on text-less pages.** In the slide deck, 10 of 15 pages have no text layer, and the gold pages of all three text+image questions are among them. Those pages never enter the text ranking, so under RRF a page found only by the image ranking gets one term while pages found by both get two and outrank it: image RAG ranked the gold page first, mixed RAG dropped it out of the top 5. Text RAG stayed the cheapest and fastest. With 3–4 questions per input type these are observations, not significant results.
 
 ---
 
@@ -421,9 +432,17 @@ docker compose run --rm rag-api python -m eval.run_eval --base http://rag-api:80
 docker compose run --rm --no-deps rag-api python -m eval.report           # -> data/eval/report.html and report.zh-TW.html
 ```
 
-Evaluation cases appear in the platform's case list tagged `eval`.
+Evaluation cases appear in the History tagged `eval`; the report appears in the app under "Report".
 
-**Viewing the HTML outputs**: `report.html`, `report.zh-TW.html` and exported `case-<id>.html` files are self-contained; open them directly in a browser, no server needed. From WSL: `explorer.exe data/eval/report.html`, or open `\\wsl$\<distro>\<path>\data\eval\report.html` in Windows.
+**Showcase (GitHub Pages)**:
+
+```bash
+docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html (single file, ~7 MB)
+```
+
+Commit `docs/index.html`, then on GitHub: Settings → Pages → Deploy from a branch → `main`, folder `/docs`.
+
+**Viewing the HTML files**: `docs/index.html`, `report.html` and `report.zh-TW.html` are self-contained; open them directly in a browser, no server needed. From WSL: `explorer.exe docs/index.html`, or open `\\wsl$\<distro>\<path>\docs\index.html` in Windows.
 
 **Hermes (bonus)**: `hermes mcp add` with URL `http://localhost:8001/mcp`. The MCP `ingest` / `ask` tools only read files under `data/uploads/` (or http(s) URLs), so copy PDFs there first.
 
@@ -435,10 +454,10 @@ Evaluation cases appear in the platform's case list tagged `eval`.
 
 About 3 minutes. Run `docker compose up -d` beforehand and check that the smoke test passes.
 
-1. **Text question (~1 min)**: `+` to create the case "PixelRAG paper" → upload the PixelRAG paper PDF (the page count and ingest time appear) → ask "Where is the PixelRAG architecture diagram? Describe its flow." The three columns stream steps and timings; compare the page thumbnails each found, and enlarge one.
-2. **Search by image (~1 min)**: same case, no text, attach a screenshot of the architecture diagram and send. Text RAG first has to `caption` the image into words; image RAG searches with the image itself.
+1. **Text question (~1 min)**: "+ New chat" → drop the PixelRAG paper PDF on the right sidebar (watch rendering → text → indexing progress, then size, pages and time) → ask "Where is the PixelRAG architecture diagram? Describe its flow." The three columns stream steps and timings; compare the page thumbnails each found, and enlarge one.
+2. **Search by image (~1 min)**: same session, no text, attach a screenshot of the architecture diagram and send. Text RAG first has to `caption` the image into words; image RAG searches with the image itself.
 3. **Text + image (~40 s)**: attach the same image and ask "Which model does the embedding step in this figure use?"; look at mixed RAG's RRF fusion.
-4. **Wrap-up (~20 s)**: switch to the LiteLLM UI, filter by tag `method:image` to show tokens and latency of those calls; back on the platform, click Export HTML and open the offline file to show the replay.
+4. **Wrap-up (~20 s)**: open an `eval` case to show ground truth and ranks, then the Report page (Figures 2–7); finally the LiteLLM UI filtered by tag `method:image` for tokens and latency.
 
 ---
 
