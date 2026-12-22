@@ -38,6 +38,12 @@ def test_input_type_tag_and_stage_copy():
         assert copy in app, copy
 
 
+def test_report_anchors_scroll_inside_the_frame():
+    # srcdoc frames resolve "#ref-x" against the parent URL, so citations must be handled in the frame
+    app = (WEB / "app.js").read_text()
+    assert "a[href^=\"#\"]" in app and "scrollIntoView" in app
+
+
 def test_no_mermaid():
     for name in ("index.html", "app.js"):
         assert "mermaid" not in (WEB / name).read_text(), name

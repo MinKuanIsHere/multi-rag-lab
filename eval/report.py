@@ -15,6 +15,7 @@ from . import figures, findings
 from .references import BIBTEX, REFERENCES
 
 OUT = Path("data/eval")
+PUBLISH = Path("docs")
 DB = Path("data/rag.db")
 METHODS = ("text", "image", "mix")
 INPUT_TYPES = ("text", "image", "text+image")
@@ -611,8 +612,10 @@ def main() -> None:
     run_date = datetime.fromtimestamp(results_path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%d")
     textless = textless_pages(DB, results, gold)
     for lang, name in (("en", "report.html"), ("zh-TW", "report.zh-TW.html")):
-        (OUT / name).write_text(build_report(results, gold, ingest_ms, textless, lang, run_date))
-        print(f"wrote {OUT / name}")
+        html_text = build_report(results, gold, ingest_ms, textless, lang, run_date)
+        for out_dir in (OUT, PUBLISH):  # the app reads data/eval; the README and GitHub Pages link docs/
+            (out_dir / name).write_text(html_text)
+            print(f"wrote {out_dir / name}")
 
 
 if __name__ == "__main__":

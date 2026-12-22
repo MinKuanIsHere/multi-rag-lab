@@ -146,8 +146,16 @@ async function openReport(lang = "en") {
   }
   const frame = $("#report-frame");
   frame.onload = () => {
+    const doc = frame.contentDocument;
+    // srcdoc resolves "#ref-x" against the app's URL, so citation and section links would leave the report
+    for (const a of doc.querySelectorAll('a[href^="#"]')) {
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        doc.getElementById(a.getAttribute("href").slice(1))?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }
     // The report's own language link points at a sibling file; inside the app switch languages here instead.
-    for (const a of frame.contentDocument.querySelectorAll('a[href$="report.zh-TW.html"], a[href$="report.html"]')) {
+    for (const a of doc.querySelectorAll('a[href$="report.zh-TW.html"], a[href$="report.html"]')) {
       a.addEventListener("click", (e) => { e.preventDefault(); openReport(a.getAttribute("href").includes("zh-TW") ? "zh-TW" : "en"); });
     }
   };

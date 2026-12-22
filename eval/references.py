@@ -48,5 +48,6 @@ BIBTEX = """@misc{multiraglab2026,
   title        = {multi-rag-lab: Text, Image and Mixed Retrieval-Augmented Generation on Uploaded Documents --
                   A Personal Experiment},
   year         = {2026},
+  howpublished = {\\url{https://github.com/MinKuanIsHere/multi-rag-lab}},
   note         = {Personal experiment report, not peer-reviewed}
 }"""
