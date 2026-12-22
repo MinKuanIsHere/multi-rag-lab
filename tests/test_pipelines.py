@@ -98,6 +98,24 @@ async def test_one_method_failure_isolated(store):
     assert answer == "第2頁。"
 
 
+async def test_stalled_model_call_times_out(store, monkeypatch):
+    import asyncio
+
+    class StalledGateway(FakeGateway):
+        async def chat_stream(self, messages, *, alias, tags):
+            yield "first words"
+            await asyncio.sleep(3600)  # the upstream stream stops sending, as during the 130-minute stall
+
+    gw = StalledGateway()
+    case = await _case(store, gw)
+    monkeypatch.setattr(config, "METHOD_TIMEOUT_S", 0.2)
+    _, events = await _run(store, gw, case, Query("bravo?", None))
+    for m in METHODS:
+        errors = [e for e in events if e["method"] == m and e["type"] == "error"]
+        assert errors and "timed out" in errors[0]["message"]
+        assert any(e["method"] == m and e["type"] == "done" for e in events)
+
+
 async def test_stale_index_page_ids_are_skipped(store):
     gw = FakeGateway()
     case = await _case(store, gw)

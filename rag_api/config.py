@@ -12,6 +12,7 @@ CONTEXT_K = 3
 RETRIEVE_N = 5
 RRF_K = 60
 RERANK_N = 10  # candidates each method reranks
+METHOD_TIMEOUT_S = 180  # one method's whole run; a stalled model stream never trips the client's per-read timeout
 RERANK_IMAGE_WIDTH = 768  # page images shown to the reranker (fewer tokens than the 1024 px generator input)
 TEXTLESS_CHARS = 50  # a page with less text than this has no text layer (fusion imputes its text rank)
 CHUNK_CHARS = 800

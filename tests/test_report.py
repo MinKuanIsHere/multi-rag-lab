@@ -112,7 +112,7 @@ def test_rerank_paragraph_uses_data():
 
 def test_page_ref_subset_and_textless_paragraphs():
     text = _text(_v4_report())
-    assert "the referenced pages held the gold page in 1 of 1" in text
+    assert "the referenced pages held the gold page in 1 of 1" in text and "(n=1)" in text
     from tests.test_findings import GOLD, _results
     gold = {k: {**g, "id": k, "question": "q", "answer": "1", "answer_format": "Int"} for k, g in GOLD.items()}
     rows = [{"answer": "a", "pred": "1", "tokens_out": 5, "llm_calls": 3, "case_id": 1, "turn_id": 1, "error": None, **r}
@@ -121,6 +121,18 @@ def test_page_ref_subset_and_textless_paragraphs():
             if r["method"] == "text" and gold.get(r["id"], {}).get("doc_id") == "b.pdf" else r for r in rows]
     text = _text(build_report(rows, gold, ingest_ms={}, run_date="2026-12-22", models=model_specs({})))
     assert "1 of 2 documents (b.pdf) have no text layer" in text
+
+
+def test_answer_score_counts_errors_as_zero():
+    gold = {"g01": {"id": "g01", "input_type": "text", "gold_pages": [2], "doc_id": "d.pdf", "answer": "1",
+                    "question": "q"},
+            "g02": {"id": "g02", "input_type": "text", "gold_pages": [3], "doc_id": "e.pdf", "answer": "1",
+                    "question": "q"}}
+    rows = [_row(1, "g01", "text", "text", [2], score=1.0),
+            {**_row(1, "g02", "text", "text", []), "error": "no text found in this document"}]
+    html = build_report(rows, gold, ingest_ms={}, run_date="2026-12-22", models=model_specs({}))
+    # same rule as Hit@1: a question the method could not answer counts, with 0
+    assert re.search(r"<td>text</td><td>text</td><td>0\.50</td>.*?<td>0\.50</td><td>2</td>", html)
 
 
 def test_v4_report_zh():

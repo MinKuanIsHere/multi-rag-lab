@@ -227,9 +227,12 @@ class _Run:
     async def run(self) -> None:
         t0, error = time.perf_counter(), None
         try:
-            await getattr(self, f"run_{self.method}")()
+            await asyncio.wait_for(getattr(self, f"run_{self.method}")(), config.METHOD_TIMEOUT_S)
         except Exception as e:  # one method failing must not stop the other two (spec §3.3)
-            error = str(e) if isinstance(e, MethodError) else f"{type(e).__name__}: {e}"
+            error = (f"timed out after {config.METHOD_TIMEOUT_S} s (a model call did not finish)"
+                     if isinstance(e, TimeoutError) else str(e) if isinstance(e, MethodError)
+                     else f"{type(e).__name__}: {e}")
+        if error:
             self.emit({"type": "error", "step": self.current_step, "message": error})
         total_ms = round((time.perf_counter() - t0) * 1000)
         self.store.save_result(self.turn_id, self.method, self.answer, self.retrieved,

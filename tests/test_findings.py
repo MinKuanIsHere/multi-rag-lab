@@ -73,6 +73,7 @@ def test_page_ref_questions():
     found = findings.page_ref_questions(_results(), GOLD)
     assert found["questions"] == 1 and found["gold_in_refs"] == 1
     assert found["by_stage"]["text"] == approx({"retrieve": 0.0, "page_ref": 1.0, "rerank": 1.0})
+    assert found["n"] == {"text": 1, "image": 1, "mix": 1}  # per method: errored rows are not searchable
 
 
 def test_text_coverage():

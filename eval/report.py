@@ -337,7 +337,8 @@ def _accuracy(first: list[dict], gold: dict) -> dict:
             if not rows:
                 continue
             g = lambda r: gold[r["id"]]["gold_pages"]  # noqa: E731
-            scores = [r["score"] for r in rows if r.get("score") is not None]
+            # a method that errored (e.g. no text layer) answered nothing: 0, as Hit@1 already counts it
+            scores = [r["score"] or 0.0 for r in rows if r.get("score") is not None or r.get("error")]
             acc[(m, t)] = {"hit": [mean(hit_at_k(r["ranked_page_nos"], g(r), k) for r in rows) for k in (1, 3, 5)],
                            "mrr": mean(mrr(r["ranked_page_nos"], g(r)) for r in rows),
                            "score": mean(scores) if scores else None, "n": len(rows)}
@@ -404,7 +405,7 @@ def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[st
         key = "disc_pageref" if questions == 1 else "disc_pageref_n"
         sub = findings.page_ref_questions(results, gold)
         steps_text = t["sep"].join(f"{METHOD_NAMES[m]} " + " → ".join(f"{v[s]:.2f}" for s in ("retrieve", "page_ref", "rerank"))
-                                   for m, v in sub["by_stage"].items())
+                                   + f" (n={sub['n'][m]})" for m, v in sub["by_stage"].items())
         paragraphs.append(t[key].format(q=questions, items=_arrows(page_ref, t["sep"])) + " " +
                           t["disc_pageref_sub"].format(gold_in=sub["gold_in_refs"], q=sub["questions"], items=steps_text))
     rerank = findings.rerank_effect(results, gold)

@@ -373,7 +373,7 @@ From `data/eval/results.jsonl` (v0.4, 2026-12-22): 100 questions on 10 PDFs, acc
 
 **Rerank helps every method.** Hit@1 before → after rerank: text RAG 0.34 → 0.48, image RAG 0.79 → 0.99, mixed RAG 0.74 → 0.96, for a median 1.9 / 3.4 / 3.1 s per question (2 of 250 replies could not be parsed and kept the retrieval order). Seeing page images, the reranker almost always puts the gold page first; seeing page text only, it often cannot.
 
-**Page references find the page; rerank must still choose it.** 12 questions name a page (for example d01-q01 asks about "Page 5", whose evidence is PDF page 4 on a two-page spread). The rule put the gold page into the candidates in all 12; after rerank image and mixed RAG ranked it first in all 12, text RAG in 0.29 of them.
+**Page references find the page; rerank must still choose it.** 12 questions name a page (for example d01-q01 asks about "Page 5", whose evidence is PDF page 4 on a two-page spread). The rule put the gold page into the candidates in all 12; after rerank image and mixed RAG ranked it first in all 12, text RAG in 2 of the 7 it could search (the other 5 are on documents without a text layer).
 
 **The fusion fix helps mixed RAG.** Mixed RAG's Hit@1 after retrieval: 0.67 with plain RRF, 0.75 when pages without a text layer keep their image rank.
 

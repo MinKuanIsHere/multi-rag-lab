@@ -171,9 +171,11 @@ def page_ref_questions(results: list[dict], gold: dict) -> dict:
     """Only the questions that named a page: how often the referenced pages held the gold page, and Hit@1 per stage."""
     rows = [r for r in _first(results, gold) if r.get("page_refs") and r.get("stage_rankings") and not r.get("error")]
     gold_in = {r["id"] for r in rows if set(r["page_refs"]) & set(gold[r["id"]]["gold_pages"])}
+    by_method = _by_method(rows)
     return {"questions": len({r["id"] for r in rows}), "gold_in_refs": len(gold_in),
+            "n": {m: len(sel) for m, sel in by_method.items()},
             "by_stage": {m: {s: mean(_hit(r, gold, r["stage_rankings"][s]) for r in sel)
-                             for s in ("retrieve", "page_ref", "rerank")} for m, sel in _by_method(rows).items()}}
+                             for s in ("retrieve", "page_ref", "rerank")} for m, sel in by_method.items()}}
 
 
 def text_coverage(results: list[dict], gold: dict) -> dict | None:
