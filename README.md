@@ -10,8 +10,8 @@ A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an 
 
 - [Goals](#goals)
 - [1. Terms](#1-terms)
-- [2. Architecture](#2-architecture)
-- [3. Pipelines](#3-pipelines)
+- [2. Pipelines](#2-pipelines)
+- [3. Architecture](#3-architecture)
 - [4. Data model](#4-data-model)
 - [5. Frontend](#5-frontend)
 - [6. Experiment design](#6-experiment-design)
@@ -84,54 +84,18 @@ A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an 
 
 ---
 
-## 2. Architecture
-
-### 2.1 Diagram
-
-![System architecture: clients, the rag_api package, storage, the LiteLLM proxy and the model endpoints](docs/figures/system.svg)
-
-### 2.2 Components
-
-| Component | Does | Does not |
-|---|---|---|
-| **Web UI** | Project page, report, session history, uploads with progress, questions, three streaming columns | Call models directly |
-| **rag-api** | All logic: ingest, three pipelines, storage, SSE streaming | Run an agent loop (pipeline is fixed) |
-| **mcp** | The same core exposed as MCP tools (`create_case`, `ingest`, `ask`) | — |
-| **LiteLLM** | Single model gateway; records tokens, latency and metadata per call; admin UI | — |
-| **Image embedding** | OpenRouter `voyage-multimodal-3.5`: page screenshots and query images to vectors | — |
-| **eval scripts** | Goldset → create cases, upload, ask over HTTP → score → `report.html` | Take any shortcut the UI does not |
-| **Hermes Desktop** (bonus) | Calls the same core through MCP | — |
-
-**Decoupling**: the frontend only talks HTTP/SSE and agents only talk MCP. Changing either does not change the core.
-
-### 2.3 Deployment (docker compose)
-
-```
-services:
-  rag-api      # FastAPI: HTTP+SSE and the static frontend (:8000)
-  mcp          # MCP server over the same code and data, streamable HTTP (:8001/mcp)
-  litellm      # LiteLLM proxy with model aliases gen / judge / text-embed / img-embed (:4000)
-  postgres     # LiteLLM spend logs and UI data
-```
-- The frontend is static files served by rag-api.
-- `data/` is a mounted volume and survives restarts.
-- Keys and endpoints live only in `.env` (git-ignored); see [Configuration](#configuration).
-- Ports are published on 127.0.0.1 only: the services have no authentication and spend API tokens.
-
----
-
-## 3. Pipelines
+## 2. Pipelines
 
 ![Retrieval pipeline: offline, an upload becomes a text index and an image index; online, each method searches its own index for every question, then adds pages named in the question, reranks and answers](docs/figures/pipeline.svg)
 
-### 3.1 Ingest (once per upload, shared by all three methods)
+### 2.1 Ingest (once per upload, shared by all three methods)
 
 - PDF: one page = one retrieval unit (PixelRAG does not split PDF pages), matching MMLongBench `evidence_pages`.
 - PDF text comes from poppler `pdftotext` (PixelRAG does not extract PDF text; poppler is already its dependency).
 - HTML/URL: the unit is a tile and the text is one block for the whole page, so text hits cannot be mapped to tiles. **Not evaluated.**
 - Every sub-step is a Step with timing and tokens, streamed to the UI.
 
-### 3.2 Query (each turn × each method)
+### 2.2 Query (each turn × each method)
 
 Each method searches only its own index, whatever the input type:
 
@@ -158,7 +122,7 @@ Step by step:
 
 **Follow-ups**: each turn is retrieved and generated independently; earlier answers are not added to the context. Turns in a case do not affect each other, so the evaluation asks all questions about one document in one case.
 
-### 3.3 Streaming events (SSE)
+### 2.3 Streaming events (SSE)
 
 One SSE stream per turn; events of the three methods interleave and each carries `method`:
 
@@ -176,6 +140,41 @@ One SSE stream per turn; events of the three methods interleave and each carries
 - One `retrieval` event per stage (mixed RAG also sends `retrieve_plain`, the ranking before the fusion fix); the UI shows the latest. `rerank_fallback` means the reranker's reply could not be parsed and the previous order was kept.
 - A failure in one column does not affect the others.
 - A turn runs as a background task that appends events to SQLite; the SSE stream, history and the showcase all read that log. Closing the browser does not stop a turn, and a reconnect resumes from `Last-Event-ID`.
+
+---
+
+## 3. Architecture
+
+### 3.1 Diagram
+
+![System architecture: the tools inside rag-api, its storage, the LiteLLM proxy and the models behind it](docs/figures/system.svg)
+
+### 3.2 Components
+
+| Component | Does | Does not |
+|---|---|---|
+| **Web UI** | Overview page, report, session history, uploads with progress, questions, three streaming columns | Call models directly |
+| **rag-api** | All logic: ingest, three pipelines, storage, SSE streaming | Run an agent loop (pipeline is fixed) |
+| **LiteLLM** | Single model gateway; records tokens, latency and metadata per call; admin UI | — |
+| **Image embedding** | OpenRouter `voyage-multimodal-3.5`: page screenshots and query images to vectors | — |
+| **eval scripts** | Goldset → create cases, upload, ask over HTTP → score → `report.html` | Take any shortcut the UI does not |
+| **mcp** (bonus, not in the diagram) | The same core exposed as MCP tools (`create_case`, `ingest`, `ask`) for agents such as Hermes Desktop | — |
+
+**Decoupling**: the frontend only talks HTTP/SSE and agents only talk MCP. Changing either does not change the core.
+
+### 3.3 Deployment (docker compose)
+
+```
+services:
+  rag-api      # FastAPI: HTTP+SSE and the static frontend (:8000)
+  mcp          # MCP server over the same code and data, streamable HTTP (:8001/mcp)
+  litellm      # LiteLLM proxy with model aliases gen / judge / text-embed / img-embed (:4000)
+  postgres     # LiteLLM spend logs and UI data
+```
+- The frontend is static files served by rag-api.
+- `data/` is a mounted volume and survives restarts.
+- Keys and endpoints live only in `.env` (git-ignored); see [Configuration](#configuration).
+- Ports are published on 127.0.0.1 only: the services have no authentication and spend API tokens.
 
 ---
 
@@ -267,7 +266,7 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ### 6.4 Report
 
-`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 6–8 and inline SVG figures; Figures 1–2 are the system and pipeline diagrams and Table 2 the input × method table; 3.3 adds trade-offs of Hit@1 against tokens and time, Hit@1 per stage, Hit@k curves, tokens per correct answer, stacked step times, a per-document heat map, gold-rank distribution and the paired image effect); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
+`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (2.1 retrieval methods with Figure 1, the pipeline, and Table 2, input × method; 2.2 implementation with Figure 2, the system, and the models table with their access; dataset, design, measures, experimental settings, reproducibility); 3 Results (Tables 6–8 and inline SVG figures; 3.3 adds trade-offs of Hit@1 against tokens and time, Hit@1 per stage, Hit@k curves, tokens per correct answer, stacked step times, a per-document heat map, gold-rank distribution and the paired image effect); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
 
 ---
 

@@ -11,9 +11,9 @@
 
 - [目標](#目標)
 - [1. 名詞](#1-名詞)
-- [2. 架構](#2-架構)
-- [3. 固定流程](#3-固定流程pipelines)
-- [4. 資料模型](#4-資料模型sqlite提案)
+- [2. 固定流程](#2-固定流程pipelines)
+- [3. 架構](#3-架構)
+- [4. 資料模型](#4-資料模型sqlite)
 - [5. 前端顯示設計](#5-前端顯示設計)
 - [6. 實驗設計](#6-實驗設計)
 - [7. 資料來源](#7-資料來源)
@@ -86,52 +86,18 @@
 
 ---
 
-## 2. 架構
-
-### 2.1 架構圖
-
-![系統架構：用戶端、rag_api 套件、儲存、LiteLLM proxy 與模型端點](docs/figures/system.svg)
-
-### 2.2 元件與職責
-
-| 元件 | 職責 | 不做 |
-|---|---|---|
-| **Web UI** | 專案頁、報告、對話紀錄、含進度的上傳、提問、三欄串流顯示 | 不直接呼叫模型 |
-| **rag-api** | 唯一的業務邏輯：ingest、三條 pipeline、儲存、SSE 串流；同時提供 HTTP 與 MCP 兩種入口 | 不含 agent 迴圈（固定流程） |
-| **LiteLLM** | 統一模型閘道；記錄每次呼叫的 token、延遲、metadata；提供 Admin UI | — |
-| **圖片 embedding** | OpenRouter `voyage-multimodal-3.5`：把頁面截圖／查詢圖片轉向量 | — |
-| **eval.py** | 讀黃金集 → 透過 HTTP 建 case、上傳、提問 → 計分 → `report.html` | 不走任何 UI 以外的捷徑 |
-| **Hermes Desktop**（加分） | 透過 MCP 呼叫同一個 rag-api | — |
-
-**解耦原則**：rag-api 對前端只暴露 HTTP/SSE、對 agent 只暴露 MCP；換前端或換 agent 不改 rag-api。
-
-### 2.3 部署（docker compose）
-
-```
-services:
-  rag-api      # FastAPI：HTTP+SSE、靜態前端檔案（:8000）
-  mcp          # 同一份程式與資料的 MCP server，streamable HTTP（:8001/mcp）
-  litellm      # LiteLLM proxy，config 內定義模型別名 gen / judge / text-embed / img-embed（:4000）
-  postgres     # LiteLLM 的 spend log 與 UI 資料
-```
-- 前端為靜態檔案，由 rag-api 直接提供，不另起服務。
-- `data/` 以 volume 掛載，重啟不遺失。
-- 金鑰與端點只放 `.env`（git 忽略），見[設定](#設定)。
-
----
-
-## 3. 固定流程（Pipelines）
+## 2. 固定流程（Pipelines）
 
 ![檢索流程：離線時每個上傳檔案建成文字索引與圖片索引；線上時每種方法只查自己的索引，再加入問題提到的頁面、rerank 並回答](docs/figures/pipeline.svg)
 
-### 3.1 Ingest（上傳時執行一次，三種 method 共用產物）
+### 2.1 Ingest（上傳時執行一次，三種 method 共用產物）
 
 - PDF：一頁 = 一個檢索單位（PixelRAG 對 PDF 不再切塊），與 MMLongBench 的 `evidence_pages` 對齊。
 - PDF 文字由 poppler 的 `pdftotext` 抽取（PixelRAG 不抽 PDF 文字；poppler 已是它的依賴，不新增套件）。
 - HTML/URL：單位是 tile（縱向長條），文字只有整頁一份、無法對應到 tile，因此 text 欄的命中只顯示「網頁」，**不納入評測**。pixelshot 以無 sandbox 的 Chromium 執行，只開啟可信任的網址。
 - 每個子步驟都是一個 Step，記錄耗時與 token，串流到前端。
 
-### 3.2 Query（每個 turn × 每個 method）
+### 2.2 Query（每個 turn × 每個 method）
 
 不論輸入類型，每種方法只查自己的索引：
 
@@ -158,7 +124,7 @@ services:
 
 **追問**：每個 turn 獨立檢索與生成，不把前一輪答案放進 context。因此同一 case 內各 turn 互不影響，評測可把同一份文件的多題放進同一個 case。
 
-### 3.3 串流事件（SSE，提案）
+### 2.3 串流事件（SSE）
 
 一個 turn 一條 SSE 連線，三種 method 的事件交錯送出，每個事件帶 `method`：
 
@@ -178,7 +144,42 @@ services:
 
 ---
 
-## 4. 資料模型（SQLite，提案）
+## 3. 架構
+
+### 3.1 架構圖
+
+![系統架構：rag-api 內的工具與儲存、LiteLLM proxy，以及其後的模型](docs/figures/system.svg)
+
+### 3.2 元件與職責
+
+| 元件 | 職責 | 不做 |
+|---|---|---|
+| **Web UI** | overview 頁、報告、對話紀錄、含進度的上傳、提問、三欄串流顯示 | 不直接呼叫模型 |
+| **rag-api** | 唯一的業務邏輯：ingest、三條 pipeline、儲存、SSE 串流 | 不含 agent 迴圈（固定流程） |
+| **LiteLLM** | 統一模型閘道；記錄每次呼叫的 token、延遲、metadata；提供 Admin UI | — |
+| **圖片 embedding** | OpenRouter `voyage-multimodal-3.5`：把頁面截圖／查詢圖片轉向量 | — |
+| **評測腳本** | 讀黃金集 → 透過 HTTP 建 case、上傳、提問 → 計分 → `report.html` | 不走任何 UI 以外的捷徑 |
+| **mcp**（加分，圖中未畫） | 以 MCP 工具（`create_case`、`ingest`、`ask`）提供同一個核心，給 Hermes Desktop 等 agent 使用 | — |
+
+**解耦原則**：rag-api 對前端只暴露 HTTP/SSE、對 agent 只暴露 MCP；換前端或換 agent 不改 rag-api。
+
+### 3.3 部署（docker compose）
+
+```
+services:
+  rag-api      # FastAPI：HTTP+SSE、靜態前端檔案（:8000）
+  mcp          # 同一份程式與資料的 MCP server，streamable HTTP（:8001/mcp）
+  litellm      # LiteLLM proxy，config 內定義模型別名 gen / judge / text-embed / img-embed（:4000）
+  postgres     # LiteLLM 的 spend log 與 UI 資料
+```
+- 前端為靜態檔案，由 rag-api 直接提供，不另起服務。
+- `data/` 以 volume 掛載，重啟不遺失。
+- 金鑰與端點只放 `.env`（git 忽略），見[設定](#設定)。
+- 服務只綁定 127.0.0.1：這些服務沒有驗證，且會花用 API token。
+
+---
+
+## 4. 資料模型（SQLite）
 
 ```
 cases   (id, title, source: ui|eval, created_at)
@@ -266,7 +267,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ### 6.4 報告 `report.html`
 
-輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 6–8 與內嵌 SVG 圖；Figure 1–2 為系統架構圖與流程圖，Table 2 為輸入 × 方法對照表；3.3 另有 Hit@1 對 token 與時間的取捨圖、各階段 Hit@1、Hit@k 曲線、每答對一題的 token、各步驟時間堆疊圖、各文件熱圖、正確頁排名分布與成對的圖片效果）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
+輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（2.1 檢索方法：Figure 1 流程圖與 Table 2 輸入 × 方法對照；2.2 實作：Figure 2 系統架構圖與含存取方式的模型表；資料集、設計、指標、實驗設定、可重現性）；3 Results（Table 6–8 與內嵌 SVG 圖；3.3 另有 Hit@1 對 token 與時間的取捨圖、各階段 Hit@1、Hit@k 曲線、每答對一題的 token、各步驟時間堆疊圖、各文件熱圖、正確頁排名分布與成對的圖片效果）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
 
 ---
 
