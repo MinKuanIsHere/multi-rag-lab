@@ -21,6 +21,9 @@ def test_readmes_v4():
         for word in ("rerank", "RERANK_N", "case_01_", "v0.4"):
             assert word in text, word
     assert "100 questions" in en and " 10 questions" not in en
+    assert "Known issues" in en and "已知問題" in zh
+    assert "project page" not in en and "專案頁" not in zh
+    assert "page references and a listwise rerank" in en and "頁碼感知與 listwise rerank" in zh  # RQ3
     assert "100 題" in zh and "10 題 ×" not in zh and "約 10 題" not in zh
 
 

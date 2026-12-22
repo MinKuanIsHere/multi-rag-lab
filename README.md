@@ -38,10 +38,12 @@ A self-hosted web platform for comparing retrieval strategies. Upload a PDF, an 
 
 1. For **text questions**, **image questions** (search by image) and **text + image questions**, how good is each method's retrieval (Hit@k, MRR) and how correct are its answers?
 2. What does each method cost in parsing/indexing time, retrieval time, generation time and tokens?
+3. How much do page references and a listwise rerank change each method's retrieval?
 
 ### In scope
 
-- A web frontend in the style of Open WebUI: project page, report and session history on the left, the three methods in three columns, streamed steps and timings, and a per-session file panel on the right.
+- A web frontend in the style of Open WebUI: overview page, report and session history on the left, the three methods in three columns, streamed steps and timings, and a per-session file panel on the right.
+- Every method retrieves 10 candidates, adds pages the question names ("page 5", "第一頁") and reranks them with the generator model before answering.
 - Cases are isolated from each other (files and indices). Follow-up questions within a case are allowed. Each question is retrieved independently.
 - Answers show the screenshots of the pages they found, not only text.
 - The RAG service is decoupled from the frontend: it serves HTTP (frontend, evaluation) and MCP (any agent).
@@ -387,10 +389,23 @@ From `data/eval/results.jsonl` (v0.4, 2026-12-22): 100 questions on 10 PDFs, acc
 |---|---|---|
 | OpenRouter or Voyage outage | image / mix columns fail | Image embedding is one function call; switch to an alternative model (index rebuild needed). |
 | LLM API latency varies | latency comparison is noisy | Median of 3 rounds; reported as end-to-end API latency. |
-| Too few short MMLongBench PDFs | selection rules must relax | Relax to ≤ 40 pages; report ingest time honestly. |
+| Too few qualifying MMLongBench PDFs | fewer than 10 documents | Documents up to 60 pages; the goldset script stops and says how many qualified rather than relaxing silently. |
+| LLM API stream stalls | a turn or a whole evaluation run hangs (one stall held a run for ~130 minutes) | Each method's run has a 180 s deadline (`METHOD_TIMEOUT_S`) and then reports an error; the evaluation writes results after every question. |
 | Only 100 questions on 10 documents | small differences are not significant | Reported as a case study with per-question detail; paired design for the image effect. |
 | Rerank costs tokens and time | slower, costlier answers | Measured per stage and per step; the report shows the trade-off. |
 | LiteLLM cannot forward OpenRouter multimodal embeddings | those calls are missing from the LiteLLM UI | `IMG_EMBED_DIRECT=1` calls OpenRouter directly; rag-api records tokens and time itself. Verified not needed on 2026-12-21. |
+
+### Known issues (v0.4)
+
+Found in the final review and left for a later version; none changes the reported results beyond what is noted.
+
+- **Rerank fallback count is a lower bound.** Only replies with no readable JSON ranking are counted; a reply like `{"ranking": []}` or with non-numeric entries keeps the previous order without being counted, and `true` is read as candidate 1.
+- **Nested JSON in a rerank reply** (`{"ranking": [...], "why": {...}}`) is not parsed and falls back to the previous order (counted).
+- **Page references come first among the candidates.** The page-reference stage can lower Hit@1 before rerank, and when a rerank reply cannot be parsed the referenced page keeps the lead, so in that case the rule, not the reranker, decides it.
+- **Overview highlight wording**: "Rerank helped X most" would be shown even if no method gained (all gains are positive in this run).
+- **Stage statistics drop a stage for a method** if a single (non-errored) result lacks that stage, for example after a crash between stages.
+- **An empty candidate list would still trigger a rerank call** (not reachable in the current pipelines).
+- **Printed page numbers** are read from the first line's last token and the last line's first and last tokens; a layout that prints the number elsewhere is missed.
 
 ---
 

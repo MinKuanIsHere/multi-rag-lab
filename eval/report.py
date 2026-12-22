@@ -131,7 +131,12 @@ T = {
         "h_results": "3 Results", "h_acc": "3.1 Retrieval and answers", "h_eff": "3.2 Latency and tokens",
         "acc_caption": "Accuracy by method and input type (round 1).",
         "fig_hit": "Hit@1 by input type.", "fig_mrr": "MRR by input type.",
-        "fig_score": "Answer score by input type (image-only questions have no reference answer).",
+        "fig_score": "Answer score by input type (image-only answers are scored on the page number they give).",
+        "limits_v4": "Pages a question names are put first among the candidates; when a rerank reply cannot be "
+                     "parsed, that order is kept, so in that case the rule, not the reranker, decides which page "
+                     "leads, and the page-reference stage itself can lower Hit@1 before rerank. The rerank fallback "
+                     "counts only replies with no readable JSON ranking; a reply with an empty or non-numeric "
+                     "ranking also keeps the previous order but is not counted.",
         "eff_caption": "Efficiency by method (medians over all rounds).",
         "fig_lat": "Median latency per step (seconds).", "fig_tin": "Median input tokens per question.",
         "fig_tout": "Median output tokens per question.",
@@ -244,7 +249,8 @@ T = {
         "h_results": "3 Results（結果）", "h_acc": "3.1 檢索與答案", "h_eff": "3.2 延遲與 token",
         "acc_caption": "各方法與輸入類型的準確度（第 1 輪）。",
         "fig_hit": "各輸入類型的 Hit@1。", "fig_mrr": "各輸入類型的 MRR。",
-        "fig_score": "各輸入類型的答案分數（純圖片題沒有標準答案）。",
+        "fig_score": "各輸入類型的答案分數（純圖片題以回答的頁碼計分）。",
+        "limits_v4": "問題提到的頁面會排到候選最前面；rerank 回覆無法解析時會沿用這個順序，因此在這種情況下，是規則而不是 reranker 決定哪一頁排第一；頁碼感知這個階段本身也可能讓 rerank 前的 Hit@1 下降。rerank fallback 只計算完全讀不到 JSON 排序的回覆；排序為空或不是數字的回覆同樣沿用原順序，但沒有計入。",
         "eff_caption": "各方法的效率（所有輪次中位數）。",
         "fig_lat": "各步驟延遲中位數（秒）。", "fig_tin": "每題輸入 token 中位數。", "fig_tout": "每題輸出 token 中位數。",
         "ingest_caption": "每份文件的 ingest 時間（渲染、抽字與建索引）。",
@@ -572,7 +578,7 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h3>{t['h_eff']}</h3>{eff_table}{fig_lat}{fig_tin}{fig_tout}{ingest_table}
 {stage_section}
 <h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p>{stage_paragraphs}<p>{cost_text}</p><p>{examples_text}</p>{pages_text}
-<h2>{t['h_limits']}</h2><p>{t['limits'].format(per_type=per_type, d=len(docs))}</p>
+<h2>{t['h_limits']}</h2><p>{t['limits'].format(per_type=per_type, d=len(docs))}{' ' + t['limits_v4'] if stage_section else ''}</p>
 <h2>{t['h_concl']}</h2><p>{t['concl'].format(date=html.escape(run_date), conclusion=conclusion, rrf=rrf_clause)}</p>
 <h2>{t['h_cite']}</h2><pre>{html.escape(BIBTEX)}</pre>
 <h2>{t['h_refs']}</h2><ol class="refs">{refs}</ol>

@@ -135,6 +135,13 @@ def test_answer_score_counts_errors_as_zero():
     assert re.search(r"<td>text</td><td>text</td><td>0\.50</td>.*?<td>0\.50</td><td>2</td>", html)
 
 
+def test_v4_limitations_and_captions():
+    text = _text(_v4_report())
+    limits = text[text.find("5 Limitations"):text.find("6 Conclusion")]
+    assert "rerank reply cannot be parsed" in limits and "count only replies" in limits
+    assert "no reference answer" not in text
+
+
 def test_v4_report_zh():
     zh = _v4_report("zh-TW")
     assert "rerank" in zh and not re.search(r"Trade-off: Hit@1 against", _text(zh))
