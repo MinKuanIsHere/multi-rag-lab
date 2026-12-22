@@ -17,6 +17,11 @@ def test_eval_score_rules():
     assert eval_score(["a", "b"], ["a"], "List") == 0.0
 
 
+def test_empty_list_answer():
+    assert eval_score("[]", "[]", "List") == 1.0  # MMLongBench has a gold answer "[]" (d07-q04 in our goldset)
+    assert eval_score("[]", "['green']", "List") == 0.0
+
+
 def test_parse_extracted():
     text = "Extracted answer: ['x', 'y']\nAnswer format: List"
     assert parse_extracted(text) == "['x', 'y']"

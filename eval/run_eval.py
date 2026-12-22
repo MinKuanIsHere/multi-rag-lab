@@ -99,8 +99,8 @@ async def main(base: str, rounds: int) -> None:
                     results.append(r)
                 hits = {m: next(x for x in results[-3:] if x["method"] == m)["ranked_page_nos"][:3] for m in ("text", "image", "mix")}
                 print(f"round {rnd} {row['id']} gold {row['gold_pages']} top3 {hits}", flush=True)
-
-    (OUT / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
+                # after every question, so a crash late in a long paid run keeps what was already measured
+                (OUT / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     (OUT / "ingest.json").write_text(json.dumps(ingest_ms, ensure_ascii=False))
     print(f"wrote {len(results)} results to {OUT / 'results.jsonl'}")
 

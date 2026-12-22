@@ -131,6 +131,8 @@ def eval_score(gt, pred, answer_format: str) -> float:
     gt, pred = _as_list(gt), _as_list(pred)
     if len(gt) != len(pred):
         return 0.0
+    if not gt:  # both empty; the official script would index gt[0] here
+        return 1.0
     gt = sorted(get_clean_string(a) for a in gt)
     pred = sorted(get_clean_string(a) for a in pred)
     if _isfloat(gt[0]) or is_exact_match(gt[0]):
