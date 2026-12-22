@@ -361,19 +361,23 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ## Results
 
-> The v0.4 run (100 questions, rerank, page references) replaces this section once it is done. Below: the v0.3 run on the earlier 10-question set, without rerank.
+From `data/eval/results.jsonl` (v0.4, 2026-12-22): 100 questions on 10 PDFs, accuracy from round 1 (after rerank), time and tokens as medians over 3 rounds. Full write-up with all figures: the in-app Report or `data/eval/report.html`.
 
-From `data/eval/results.jsonl` (2026-12-21; accuracy from round 1, latency medians over 3 rounds). Full write-up: the in-app Report or `data/eval/report.html`.
-
-| Method | Text Q Hit@1 / answer | Image Q Hit@1 / Hit@5 | Text+image Q Hit@1 / answer | Time per question | Input tokens |
+| Method | Text Q Hit@1 / answer | Image Q Hit@1 / answer (page no.) | Text+image Q Hit@1 / answer | Time per question | Input tokens |
 |---|---|---|---|---|---|
-| Text RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.00 | **2.6 s** | **650** |
-| Image RAG | **0.75 / 0.50** | 0.67 / 1.00 | **1.00 / 0.62** | 4.6 s | 2306 |
-| Mixed RAG | 0.50 / 0.25 | 0.67 / 1.00 | 0.00 / 0.28 | 5.0 s | 2778 |
+| Text RAG | 0.28 / 0.05 | 0.20 / 0.17 | 0.23 / 0.05 | **1.7 s** | **398** |
+| Image RAG | **1.00 / 0.54** | **0.97 / 0.93** | **1.00 / 0.65** | 6.9 s | 9,870 |
+| Mixed RAG | 0.95 / 0.52 | **0.97** / 0.83 | 0.97 / 0.61 | 7.8 s | 10,696 |
 
-**Finding — plain RRF loses on text-less pages.** In the slide deck, 10 of 15 pages have no text layer, and the gold pages of all three text+image questions are among them. Those pages never enter the text ranking, so under RRF a page found only by the image ranking gets one term while pages found by both get two and outrank it: image RAG ranked the gold page first, mixed RAG dropped it out of the top 5. Text RAG stayed the cheapest and fastest. With 3–4 questions per input type these are observations, not significant results.
+**Half of the documents have no text layer.** 5 of the 10 PDFs are slide decks exported as images, so text RAG found nothing for their 50 questions (its time and tokens are low partly for that reason). On the other 5 documents, Hit@1 after rerank was text RAG 0.48, image RAG 1.00, mixed RAG 0.92. Text RAG's overall numbers describe this dataset, not text retrieval in general.
 
-**Limitation — page numbers in questions do not help retrieval.** Question g01 asks about "Page 5", but the evidence is PDF page 4: the brochure's printed page numbers differ from PDF page order. Vectors carry no page numbers, so a "page N" in a question does not guide retrieval (text RAG ranked the gold page 3rd; image and mixed RAG did not have it in their top 5). Page metadata (file, page number) is stored and shown with every hit; page-aware retrieval is out of scope for this version. The overview page and the report compute this from the data.
+**Rerank helps every method.** Hit@1 before → after rerank: text RAG 0.34 → 0.48, image RAG 0.79 → 0.99, mixed RAG 0.74 → 0.96, for a median 1.9 / 3.4 / 3.1 s per question (2 of 250 replies could not be parsed and kept the retrieval order). Seeing page images, the reranker almost always puts the gold page first; seeing page text only, it often cannot.
+
+**Page references find the page; rerank must still choose it.** 12 questions name a page (for example d01-q01 asks about "Page 5", whose evidence is PDF page 4 on a two-page spread). The rule put the gold page into the candidates in all 12; after rerank image and mixed RAG ranked it first in all 12, text RAG in 0.29 of them.
+
+**The fusion fix helps mixed RAG.** Mixed RAG's Hit@1 after retrieval: 0.67 with plain RRF, 0.75 when pages without a text layer keep their image rank.
+
+**Attaching the image** to the same question raised the answer score for image RAG (0.55 → 0.65) and mixed RAG (0.56 → 0.61); retrieval was already at the ceiling. Image and mixed RAG cost about 25× the input tokens of text RAG, mostly page images sent to the reranker and generator. With 30–40 questions per input type these are observations, not significant results.
 
 ---
 
