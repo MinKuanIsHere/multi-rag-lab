@@ -21,7 +21,8 @@ THUMB_WIDTH, THUMB_QUALITY = 400, 70
 FILE_FIELDS = ("id", "name", "kind", "size_bytes", "pages", "ingest_ms", "status", "progress", "error")
 
 
-def _embed_images(store: Store, case_id: int, detail: dict, cache: dict[str, str]) -> dict:
+def _embed_images(store: Store, case_id: int, detail: dict, cache: dict[str, str], thumbs: dict[str, str]) -> dict:
+    """Query images inline; page thumbnails once each in `thumbs`, referenced by key from every retrieval stage."""
     page_paths = {p["id"]: p["image_path"] for p in store.list_pages(case_id)}
 
     def data_url(path: str | None) -> str:
@@ -36,18 +37,21 @@ def _embed_images(store: Store, case_id: int, detail: dict, cache: dict[str, str
         turn["query_image_url"] = data_url(turn.pop("query_image_path", None)) or None
         for event in item["events"]:
             for page in event.get("pages", []):
-                page["thumb"] = data_url(page_paths.get(page["page_id"]))
+                key = f"p{page['page_id']}"
+                thumbs.setdefault(key, data_url(page_paths.get(page["page_id"])))
+                page["thumb"] = key
     detail["files"] = [{k: f[k] for k in FILE_FIELDS} for f in detail["files"]]  # no server paths
     return detail
 
 
 def build_showcase(store: Store, eval_dir: Path, overview: str) -> str:
     cache: dict[str, str] = {}
-    cases = [_embed_images(store, c["id"], case_detail(store, c["id"], eval_dir), cache)
+    thumbs: dict[str, str] = {}
+    cases = [_embed_images(store, c["id"], case_detail(store, c["id"], eval_dir), cache, thumbs)
              for c in store.list_cases() if c["source"] == "eval"]
     report = {lang: (eval_dir / name).read_text() if (eval_dir / name).exists() else None
               for lang, name in (("en", "report.html"), ("zh-TW", "report.zh-TW.html"))}
-    data = {"overview": overview, "report": report, "cases": cases,
+    data = {"overview": overview, "report": report, "cases": cases, "thumbs": thumbs,
             "files": {str(c["case"]["id"]): c["files"] for c in cases}}
     # Escape every "<" so no embedded text (reports, answers) can end or reopen this script block.
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")

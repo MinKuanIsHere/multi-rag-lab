@@ -39,7 +39,13 @@ const liveSource = {
 const showcaseSource = STATIC && {
   readOnly: true,
   listCases: async () => STATIC.cases.map((c) => c.case),
-  getCase: async (id) => STATIC.cases.find((c) => c.case.id === id),
+  getCase: async (id) => {  // thumbnails are stored once in STATIC.thumbs; events carry their keys
+    const detail = STATIC.cases.find((c) => c.case.id === id);
+    for (const t of detail?.turns || []) {
+      for (const e of t.events) for (const p of e.pages || []) p.thumb = STATIC.thumbs[p.thumb] || p.thumb;
+    }
+    return detail;
+  },
   getFiles: async (id) => STATIC.files[id] || [],
   overview: async () => STATIC.overview,
   report: async (lang) => STATIC.report[lang] || null,

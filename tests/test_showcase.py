@@ -72,7 +72,9 @@ def test_thumbnails_and_files_embedded(store, tmp_path):
     data = _data(_fixture(store, tmp_path))
     case_id = str(data["cases"][0]["case"]["id"])
     thumbs = [p["thumb"] for e in data["cases"][0]["turns"][0]["events"] for p in e.get("pages", [])]
-    assert thumbs and all(t.startswith("data:image/jpeg;base64,") for t in thumbs)
+    assert thumbs and all(t in data["thumbs"] for t in thumbs)  # a key: every page image is stored once
+    assert len(data["thumbs"]) == len(set(thumbs))
+    assert all(v.startswith("data:image/jpeg;base64,") for v in data["thumbs"].values())
     assert data["files"][case_id][0]["size_bytes"] == 1234 and "origin" not in data["files"][case_id][0]
     assert data["overview"].startswith("<h1>multi-rag-lab") and "readme" not in data
     assert "English report" in data["report"]["en"] and "zh report" in data["report"]["zh-TW"]
