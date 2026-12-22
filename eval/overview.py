@@ -76,8 +76,9 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
     have = any(r["round"] == 1 for r in results)
     acc = hit1(results, gold) if have else {}
     first = [r for r in results or [] if r["round"] == 1]
-    tokens = {m: median(r["tokens_in"] for r in results if r["method"] == m)
-              for m in METHODS if have and any(r["method"] == m for r in results)}
+    runs = [r for r in results if not r.get("error")]  # cost counts only questions a method ran
+    tokens = {m: median(r["tokens_in"] for r in runs if r["method"] == m)
+              for m in METHODS if have and any(r["method"] == m for r in runs)}
     stages = stage_hit1(results, gold) if have else {}
     rrf = rrf_finding(results, gold, textless) if have and not stages else None  # v3 data only; v4 measures fusion
     refs = page_reference_mismatches(results, gold) if have else []
@@ -115,9 +116,12 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
             trade = tradeoff(results, gold)
             names = [s for s in STAGES if any(s in v for v in stages.values())]
             results_html += (
-                _figure(figures.scatter_panels({x: {m: (v[0], v[1]) for m, v in ms.items()} for x, ms in trade.items()},
-                                               x_label="Median input tokens", y_label="Hit@1"),
-                        "Trade-off: accuracy against cost, by input type (up and left is better).") +
+                _figure(figures.scatter_panels(
+                    {x: {m: (v["hit1"], v["tokens"]) for m, v in ms.items()} for x, ms in trade.items()},
+                    x_label="Median input tokens", y_label="Hit@1",
+                    x_ranges={x: {m: (v["tokens_q1"], v["tokens_q3"]) for m, v in ms.items()} for x, ms in trade.items()}),
+                        "Trade-off: accuracy against cost, by input type (up and left is better); the line spans "
+                        "the middle half of questions.") +
                 _figure(figures.line_chart([s.replace("_", " ") for s in names],
                                            {m: [v.get(s) for s in names] for m, v in stages.items()},
                                            x_label="stage", y_label="Hit@1"),

@@ -76,20 +76,62 @@ def test_report_mentions_page_reference_limit():
     assert "Page 5" in text and "PDF page 4" in text
 
 
-V4_CAPTIONS = ["Trade-off: Hit@1 against median input tokens", "Trade-off: Hit@1 against median time",
-               "Hit@1 after each retrieval stage", "Hit@k for k", "Input tokens per question answered",
-               "Median time per step, stacked", "Hit@1 per document", "Where the gold page ranked",
-               "Does the image help"]
+V4_CAPTIONS = ["Hit@1 by retrieval stage", "Hit@1 after each retrieval stage", "Hit@k for k",
+               "Trade-off: Hit@1 against median input tokens", "Trade-off: Hit@1 against median time",
+               "Hit@1 per document", "Where the gold page ranked", "Does the image help"]
+DISTRIBUTION_CAPTIONS = ["Hit@1 by input type with 95% confidence intervals", "Answer score per question",
+                         "Time per question", "Input tokens per question", "Time per step"]
 
 
-def _v4_report(lang="en"):
-    from tests.test_findings import GOLD, _results
+def _v4_report(lang="en", text_errors=False):
+    from tests.test_findings import GOLD, _results, _with_text_errors
     gold = {k: {**g, "id": k, "question": None if g["input_type"] == "image" else f"question {k}", "answer": "1",
                 "answer_format": "Int"} for k, g in GOLD.items()}
-    results = [{"answer": "a", "pred": "1", "tokens_out": 5, "llm_calls": 3, "case_id": 1, "turn_id": 1, "error": None,
-                "rerank_fallback": False, **r} for r in _results()]
+    rows = _with_text_errors() if text_errors else _results()
+    results = [{"answer": "a", "pred": "1", "tokens_out": 5, "llm_calls": 0 if r.get("error") else 3, "case_id": 1,
+                "turn_id": 1, "error": None, "rerank_fallback": False, **r} for r in rows]
     return build_report(results, gold, ingest_ms={"a.pdf": 1000, "b.pdf": 2000}, textless={"a.pdf": (2, 10)},
-                        lang=lang, run_date="2026-12-22", models=model_specs({}))
+                        lang=lang, run_date="2026-12-22", models=model_specs({}),
+                        doc_info={"a.pdf": {"kind": "pdf", "size_bytes": 1_258_291}})
+
+
+def test_textless_pages_and_doc_info_from_the_store(tmp_path):
+    from eval.report import doc_info, textless_pages
+    from rag_api.store import Store
+    store = Store(tmp_path / "rag.db")
+    case = store.create_case("case_01_d", "eval")
+    file_id = store.add_file(case, "d.pdf", "pdf", "/x/d.pdf", 2_097_152)
+    for no, text in enumerate(["a full page of extracted text " * 3, "  12  ", ""], 1):  # footer-only page is text-less
+        store.add_page(case, file_id, no, f"/x/{no}.jpg", text)
+    gold = {"q": {"doc_id": "d.pdf"}}
+    results = [{"id": "q", "case_id": case}]
+    assert textless_pages(tmp_path / "rag.db", results, gold) == {"d.pdf": (2, 3)}
+    assert doc_info(tmp_path / "rag.db", results, gold) == {"d.pdf": {"kind": "pdf", "size_bytes": 2_097_152}}
+
+
+def test_documents_table_merges_ingest():
+    html = _v4_report()
+    table = re.search(r"Documents, questions and ingest\..*?</table>", html, re.S).group(0)
+    for cell in ("Format", "Size", "Pages without a text layer", "Ingest", "PDF", "1.2 MB", "2 / 10 (20%)", "1.0s"):
+        assert cell in table, cell
+    assert "Ingest time per document" not in html
+
+
+def test_efficiency_counts_runs_only():
+    html = _v4_report(text_errors=True)
+    table = re.search(r"Efficiency by method.*?</table>", html, re.S).group(0)
+    assert "Model calls" in table and "LLM calls" not in table
+    text_row = re.search(r"<tr><td>text</td>(.*?)</tr>", table).group(1)
+    assert text_row.endswith("<td>4</td>")  # n: d1-q1..q3 in round 1 plus the round-2 copy; b.pdf did not run
+    assert "What the model calls are" in html
+
+
+def test_distribution_figures():
+    text = _text(_v4_report())
+    positions = [text.find(c) for c in DISTRIBUTION_CAPTIONS]
+    assert all(p >= 0 for p in positions), dict(zip(DISTRIBUTION_CAPTIONS, positions))
+    assert positions == sorted(positions)
+    assert 'class="median"' in _v4_report()
 
 
 def test_stage_and_tradeoff_figures():

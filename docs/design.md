@@ -120,7 +120,7 @@ Step by step:
 
 **Fairness (same for all three columns)**: same generation model, same reranker (the generation model), same prompt templates, same candidate count (`RERANK_N = 10`), same k (3 pages to the generator, 5 ranked for metrics), temperature 0, same ingest output. Each method's reranker sees only its own modality; candidates are labelled `[candidate i]`, never by page number.
 
-**Why page references are a rule, not retrieval**: vectors carry no page numbers, so "解析第一頁" embeds to nothing in particular. The rule only adds candidates; rerank still decides their order.
+**Why page references are a rule, not retrieval**: vectors carry no page numbers, so "解析第一頁" embeds to nothing in particular. The rule only adds candidates; rerank still decides their order. Printed numbers matter: question d01-q01 asks about "Page 5", and the evidence is PDF page 4, a two-page spread that prints 4 and 5 in its footer; the rule adds both PDF page 5 and PDF page 4.
 
 **Follow-ups**: each turn is retrieved and generated independently; earlier answers are not added to the context. Turns in a case do not affect each other, so the evaluation asks all questions about one document in one case.
 
@@ -363,23 +363,7 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ## Results
 
-From `data/eval/results.jsonl` (v0.4, 2026-12-22): 100 questions on 10 PDFs, accuracy from round 1 (after rerank), time and tokens as medians over 3 rounds. Full write-up with all figures: the in-app Report or `data/eval/report.html`.
-
-| Method | Text Q Hit@1 / answer | Image Q Hit@1 / answer (page no.) | Text+image Q Hit@1 / answer | Time per question | Input tokens |
-|---|---|---|---|---|---|
-| Text RAG | 0.28 / 0.05 | 0.20 / 0.17 | 0.23 / 0.05 | **1.7 s** | **398** |
-| Image RAG | **1.00 / 0.54** | **0.97 / 0.93** | **1.00 / 0.65** | 6.9 s | 9,870 |
-| Mixed RAG | 0.95 / 0.52 | **0.97** / 0.83 | 0.97 / 0.61 | 7.8 s | 10,696 |
-
-**Half of the documents have no text layer.** 5 of the 10 PDFs are slide decks exported as images, so text RAG found nothing for their 50 questions (its time and tokens are low partly for that reason). On the other 5 documents, Hit@1 after rerank was text RAG 0.48, image RAG 1.00, mixed RAG 0.92. Text RAG's overall numbers describe this dataset, not text retrieval in general.
-
-**Rerank helps every method.** Hit@1 before → after rerank: text RAG 0.34 → 0.48, image RAG 0.79 → 0.99, mixed RAG 0.74 → 0.96, for a median 1.9 / 3.4 / 3.1 s per question (2 of 250 replies could not be parsed and kept the retrieval order). Seeing page images, the reranker almost always puts the gold page first; seeing page text only, it often cannot.
-
-**Page references find the page; rerank must still choose it.** 12 questions name a page (for example d01-q01 asks about "Page 5", whose evidence is PDF page 4 on a two-page spread). The rule put the gold page into the candidates in all 12; after rerank image and mixed RAG ranked it first in all 12, text RAG in 2 of the 7 it could search (the other 5 are on documents without a text layer).
-
-**The fusion fix helps mixed RAG.** Mixed RAG's Hit@1 after retrieval: 0.67 with plain RRF, 0.75 when pages without a text layer keep their image rank.
-
-**Attaching the image** to the same question raised the answer score for image RAG (0.55 → 0.65) and mixed RAG (0.56 → 0.61); retrieval was already at the ceiling. Image and mixed RAG cost about 25× the input tokens of text RAG, mostly page images sent to the reranker and generator. With 30–40 questions per input type these are observations, not significant results.
+The results and what they show are in the [README](../README.md#highlights); every table and figure, computed from the data, is in the [report](report.html). They are not repeated here, so this file cannot go out of date.
 
 ---
 

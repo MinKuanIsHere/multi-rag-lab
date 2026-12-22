@@ -56,6 +56,31 @@ def test_stacked_bars():
     assert svg.count('class="seg"') == 4 and svg.count('class="swatch"') == 2
 
 
+def test_dot_strip_marks_every_value_and_the_median():
+    panels = {"text": {"text": [1.0, 2.0, 3.0], "image": [4.0, 6.0]}, "image": {"text": [1.5], "image": []}}
+    svg = _parse(figures.dot_strip(panels, y_label="seconds", fmt="{:.0f}"))
+    assert svg.count('class="pt"') == 6 and svg.count('class="median"') == 3  # no star for an empty group
+    assert "Text RAG · text: median 2" in svg and svg.count('class="swatch"') == 2
+
+
+def test_ci_chart():
+    svg = _parse(figures.ci_chart(["text", "image"], {"text": [(0.5, 0.2, 0.8), None], "image": [(1.0, 0.7, 1.0)] * 2},
+                                  y_label="Hit@1"))
+    assert svg.count('class="pt"') == 3 and svg.count('class="ci"') == 3 and "0.50 (95% CI 0.20–0.80)" in svg
+
+
+def test_slope_panels():
+    svg = _parse(figures.slope_panels({"text": [(0.0, 1.0), (1.0, 1.0)], "image": [(0.5, 0.8)]},
+                                      labels=("text", "text+image"), y_label="Answer score"))
+    assert svg.count('class="pair"') == 3 and svg.count('class="median"') == 4
+
+
+def test_scatter_with_ranges():
+    svg = _parse(figures.scatter_panels({"text": {"text": (0.5, 600)}}, x_label="tokens", y_label="Hit@1",
+                                        x_ranges={"text": {"text": (400, 900)}}))
+    assert svg.count('class="iqr"') == 1
+
+
 def test_heatmap():
     svg = _parse(figures.heatmap(["a.pdf", "b.pdf"], ["Text RAG", "Image RAG"], [[0.5, 1.0], [None, 0.0]]))
     assert svg.count('class="cell"') == 4 and "0.50" in svg and "n/a" in svg

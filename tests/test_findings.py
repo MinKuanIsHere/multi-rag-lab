@@ -51,10 +51,46 @@ def test_hit_curve_and_buckets():
 
 
 def test_cost_measures():
-    assert findings.tokens_per_correct(_results(), GOLD) == approx({"text": 150.0, "image": 300.0, "mix": 400.0})
-    assert findings.step_medians(_results())["text"]["rerank"] == 200
+    assert findings.step_medians(_results(), GOLD)["text"]["rerank"] == 200
     trade = findings.tradeoff(_results(), GOLD)
-    assert trade["text"]["text"] == approx((1.0, 100, 1000)) and trade["image"]["text"] == approx((0.5, 100, 1000))
+    assert trade["text"]["text"] == approx({"hit1": 1.0, "tokens": 100, "ms": 1000, "tokens_q1": 100,
+                                            "tokens_q3": 100, "ms_q1": 1000, "ms_q3": 1000})
+    assert trade["image"]["text"]["hit1"] == 0.5
+
+
+def _with_text_errors():
+    """Text RAG could not run on b.pdf (no text layer): no pages, no tokens, no time."""
+    return [{**r, "error": "no text found in this document", "ranked_page_nos": [], "stage_rankings": {},
+             "tokens_in": 0, "total_ms": 5, "step_ms": {}, "score": None}
+            if r["method"] == "text" and GOLD.get(r["id"], {}).get("doc_id") == "b.pdf" else r for r in _results()]
+
+
+def test_efficiency_counts_only_runs():
+    rows = _with_text_errors()
+    assert findings.distributions(rows, GOLD, "tokens_in")["text"]["text"] == [100, 100]  # d1-q1 rounds 1 and 2
+    assert findings.tradeoff(rows, GOLD)["text"]["text"]["tokens"] == 100  # the errored 0-token row is not a run
+    assert findings.tradeoff(rows, GOLD)["text"]["text"]["hit1"] == 0.5  # accuracy still counts it as a miss
+
+
+def test_score_distributions_count_errors_as_zero():
+    assert findings.score_distributions(_with_text_errors(), GOLD)["text"]["text"] == [1.0, 0.0]
+
+
+def test_step_distributions():
+    steps = findings.step_distributions(_with_text_errors(), GOLD)
+    assert steps["rerank"]["text"] == [200] * 4 and len(steps["rerank"]["image"]) == 6  # runs only, stale row out
+
+
+def test_hit1_ci():
+    ci = findings.hit1_ci(_results(), GOLD)
+    p, lo, hi, n = ci["text"]["text"]
+    assert (p, n) == (1.0, 2) and lo < 1.0 and hi == approx(1.0)
+    p, lo, hi, n = ci["image"]["text"]  # image-only questions, text RAG
+    assert p == 0.5 and 0 < lo < 0.5 < hi < 1
+
+
+def test_paired_scores():
+    assert findings.paired_scores(_results(), GOLD)["text"] == [(1.0, 0.0), (1.0, 1.0)]
 
 
 def test_per_doc_and_pairs():

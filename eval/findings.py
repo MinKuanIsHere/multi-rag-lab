@@ -1,6 +1,7 @@
 """Facts computed from round-1 results, shared by the report and the overview page."""
 import re
-from statistics import mean, median
+from math import sqrt
+from statistics import mean, median, quantiles
 
 METHODS = ("text", "image", "mix")
 INPUT_TYPES = ("text", "image", "text+image")
@@ -106,31 +107,87 @@ def hit_curve(results: list[dict], gold: dict) -> dict[str, list[float]]:
             for m, rows in _by_method(_first(results, gold)).items()}
 
 
-def tradeoff(results: list[dict], gold: dict) -> dict[str, dict[str, tuple[float, float, float]]]:
-    """Per input type and method: (Hit@1 in round 1, median input tokens, median ms over all rounds)."""
-    known = [r for r in results if r["id"] in gold]
+def _runs(results: list[dict], gold: dict) -> list[dict]:
+    """Rows where the method actually ran (all rounds). Cost statistics use these only: a method that stopped at once
+    (e.g. text RAG on a PDF without a text layer) spent nothing, which would drag its medians down."""
+    return [r for r in results if r["id"] in gold and not r.get("error")]
+
+
+def _iqr(values: list[float]) -> tuple[float, float]:
+    return tuple(quantiles(values, n=4)[::2]) if len(values) > 1 else (values[0], values[0])
+
+
+def distributions(results: list[dict], gold: dict, key: str) -> dict[str, dict[str, list[float]]]:
+    """Every run's value of `key` (e.g. total_ms, tokens_in), per input type and method."""
+    runs = _runs(results, gold)
+    return {x: {m: [r[key] for r in rows] for m, rows in
+                _by_method([r for r in runs if gold[r["id"]]["input_type"] == x]).items()}
+            for x in INPUT_TYPES if any(gold[r["id"]]["input_type"] == x for r in runs)}
+
+
+def step_distributions(results: list[dict], gold: dict) -> dict[str, dict[str, list[float]]]:
+    """Every run's time per step (ms), per step and method."""
+    by_method = _by_method(_runs(results, gold))
+    return {s: {m: [r["step_ms"][s] for r in rows if s in r["step_ms"]] for m, rows in by_method.items()}
+            for s in STEPS if any(s in r["step_ms"] for rows in by_method.values() for r in rows)}
+
+
+def score_distributions(results: list[dict], gold: dict) -> dict[str, dict[str, list[float]]]:
+    """Round-1 answer scores per input type and method; a method that could not run scores 0."""
+    rows = [r for r in _first(results, gold) if r.get("score") is not None or r.get("error")]
+    return {x: {m: [r["score"] or 0.0 for r in sel] for m, sel in
+                _by_method([r for r in rows if gold[r["id"]]["input_type"] == x]).items()}
+            for x in INPUT_TYPES if any(gold[r["id"]]["input_type"] == x for r in rows)}
+
+
+def hit1_ci(results: list[dict], gold: dict, z: float = 1.96) -> dict[str, dict[str, tuple[float, float, float, int]]]:
+    """Hit@1 per input type and method with a 95% Wilson interval: (p, low, high, n)."""
+    out = {}
+    for x in INPUT_TYPES:
+        for m, rows in _by_method([r for r in _first(results, gold) if gold[r["id"]]["input_type"] == x]).items():
+            n, p = len(rows), mean(_hit(r, gold) for r in rows)
+            centre, half = (p + z * z / (2 * n)) / (1 + z * z / n), \
+                z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+            out.setdefault(x, {})[m] = (p, max(0.0, centre - half), min(1.0, centre + half), n)
+    return out
+
+
+def tradeoff(results: list[dict], gold: dict) -> dict[str, dict[str, dict[str, float]]]:
+    """Per input type and method: Hit@1 (round 1, every question) and the median and quartiles of input tokens and
+    time per question (all rounds, runs only)."""
+    runs = _runs(results, gold)
     out = {}
     for x in INPUT_TYPES:
         first = _by_method([r for r in _first(results, gold) if gold[r["id"]]["input_type"] == x])
-        every = _by_method([r for r in known if gold[r["id"]]["input_type"] == x])
-        if first:
-            out[x] = {m: (mean(_hit(r, gold) for r in rows), median(r["tokens_in"] for r in every[m]),
-                          median(r["total_ms"] for r in every[m])) for m, rows in first.items()}
+        every = _by_method([r for r in runs if gold[r["id"]]["input_type"] == x])
+        for m, rows in first.items():
+            if m not in every:
+                continue
+            tokens, ms = [r["tokens_in"] for r in every[m]], [r["total_ms"] for r in every[m]]
+            (tq1, tq3), (mq1, mq3) = _iqr(tokens), _iqr(ms)
+            out.setdefault(x, {})[m] = {"hit1": mean(_hit(r, gold) for r in rows), "tokens": median(tokens),
+                                        "ms": median(ms), "tokens_q1": tq1, "tokens_q3": tq3, "ms_q1": mq1,
+                                        "ms_q3": mq3}
     return out
 
 
-def tokens_per_correct(results: list[dict], gold: dict) -> dict[str, float | None]:
+def step_medians(results: list[dict], gold: dict) -> dict[str, dict[str, float]]:
+    """Median ms per step and method, runs only."""
+    steps = step_distributions(results, gold)
+    return {m: {s: median(steps[s][m]) for s in steps if steps[s].get(m)} for m in METHODS
+            if any(steps[s].get(m) for s in steps)}
+
+
+def paired_scores(results: list[dict], gold: dict) -> dict[str, list[tuple[float, float]]]:
+    """Per method, one (text, text+image) answer-score pair per paired question (round 1; a non-run scores 0)."""
+    rows = [r for r in _first(results, gold) if gold[r["id"]].get("pair")]
     out = {}
-    for m, rows in _by_method(_first(results, gold)).items():
-        hits = sum(_hit(r, gold) for r in rows)
-        out[m] = sum(r["tokens_in"] for r in rows) / hits if hits else None
+    for m, sel in _by_method(rows).items():
+        by_pair: dict[str, dict[str, float]] = {}
+        for r in sel:
+            by_pair.setdefault(gold[r["id"]]["pair"], {})[gold[r["id"]]["input_type"]] = r.get("score") or 0.0
+        out[m] = [(v["text"], v["text+image"]) for _, v in sorted(by_pair.items()) if len(v) == 2]
     return out
-
-
-def step_medians(results: list[dict]) -> dict[str, dict[str, float]]:
-    return {m: {s: median(r["step_ms"][s] for r in rows if s in r["step_ms"])
-                for s in STEPS if any(s in r["step_ms"] for r in rows)}
-            for m, rows in _by_method(results).items()}
 
 
 def per_doc_hit1(results: list[dict], gold: dict) -> dict[str, dict[str, float]]:

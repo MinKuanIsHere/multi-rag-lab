@@ -11,19 +11,19 @@ Upload a PDF, an HTML page or a URL, ask with text, an image or both, and watch 
 
 ## Highlights
 
-100 questions on 10 PDFs (4 text, 3 text + image, 3 image-only per document); Hit@1 after rerank; time and input tokens are medians per question.
+100 questions on 10 PDFs (4 text, 3 text + image, 3 image-only per document); Hit@1 after rerank; time and input tokens are medians per question over the questions each method could run (text RAG cannot run on a PDF without a text layer).
 
 | Method | Text questions | Image-only questions | Text + image questions | Time | Input tokens |
 |---|---|---|---|---|---|
-| Text RAG | 0.28 | 0.20 | 0.23 | **1.7 s** | **398** |
-| Image RAG | **1.00** | **0.97** | **1.00** | 6.9 s | 9,870 |
+| Text RAG | 0.28 | 0.20 | 0.23 | 7.2 s | **3,942** |
+| Image RAG | **1.00** | **0.97** | **1.00** | **6.9 s** | 9,870 |
 | Mixed RAG | 0.95 | **0.97** | 0.97 | 7.8 s | 10,696 |
 
 - **Page images beat extracted text on real documents.** 5 of the 10 PDFs are slide decks with no text layer, so text RAG cannot see them at all; even on the other 5, text RAG reaches Hit@1 0.48 against 1.00 for image RAG.
 - **Rerank is the biggest single gain.** Letting the generator reorder 10 candidates lifts Hit@1 from 0.79 to 0.99 (image RAG), 0.74 to 0.96 (mixed) and 0.34 to 0.48 (text). The reranker needs the page images to tell candidates apart.
 - **Questions that name a page ("Page 5", "第一頁") are now answerable.** Vectors carry no page numbers, so a rule adds the named page, by PDF number or by the number printed on the page; it found the gold page for all 12 such questions, and image and mixed RAG then ranked it first in all 12.
 - **Fusing in the text ranking did not beat image RAG alone** on this set, even after fixing RRF so pages without text are not penalised (0.67 → 0.75 before rerank).
-- **Accuracy costs tokens.** Image and mixed RAG use about 25× the input tokens and 4× the time of text RAG, mostly page images sent to the reranker and generator.
+- **Accuracy costs tokens, not time.** Image and mixed RAG send about 2.5× the input tokens of text RAG (page images to the reranker and generator), yet take about the same time per question (≈ 7 s), because rerank and generation dominate for every method.
 
 ## What this project contributes
 
