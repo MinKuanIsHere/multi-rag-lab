@@ -138,7 +138,7 @@ def test_answer_score_counts_errors_as_zero():
 def test_v4_limitations_and_captions():
     text = _text(_v4_report())
     limits = text[text.find("5 Limitations"):text.find("6 Conclusion")]
-    assert "rerank reply cannot be parsed" in limits and "count only replies" in limits
+    assert "rerank reply cannot be parsed" in limits and "counts only replies" in limits
     assert "no reference answer" not in text
 
 
