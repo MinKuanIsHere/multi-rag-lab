@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from rag_api.gateway import Gateway
-from rag_api.pipelines import IMAGE_ONLY_QUESTION
+from rag_api.pagerefs import page_refs
 
 from .mmlb_score import eval_score, extract_answer
 
@@ -48,6 +48,25 @@ async def _ask(client: httpx.AsyncClient, case_id: int, row: dict) -> tuple[int,
                 if sum(e["type"] == "done" for e in events) == 3:
                     break
     return turn_id, events
+
+
+def image_page_pred(answer: str) -> str:
+    """The page number an image-only answer gives first. These are our own questions (not MMLongBench), so no judge:
+    the judge kept the description after the number and the integer rule then scored every answer 0."""
+    refs = page_refs(answer)
+    return str(refs[0]) if refs else "Not answerable"
+
+
+def rescore_image_only(rows: list[dict], gold: dict) -> list[dict]:
+    """Re-score round-1 image-only rows from their stored answers (no model calls)."""
+    out = []
+    for r in rows:
+        g = gold.get(r["id"])
+        if r["round"] == 1 and g and g["input_type"] == "image" and not r.get("error"):
+            pred = image_page_pred(r["answer"])
+            r = {**r, "pred": pred, "score": eval_score(g["answer"], pred, g["answer_format"])}
+        out.append(r)
+    return out
 
 
 def case_title(n: int, doc_id: str) -> str:
@@ -94,7 +113,8 @@ async def main(base: str, rounds: int) -> None:
                          "pair": row.get("pair"), "case_id": cases[row["doc_id"]], "turn_id": turn_id,
                          **_summarise(events, method), "score": None}
                     if rnd == 1 and row.get("answer") is not None and not r["error"]:
-                        pred = await extract_answer(gw, row["question"] or IMAGE_ONLY_QUESTION, r["answer"])
+                        pred = (image_page_pred(r["answer"]) if row["input_type"] == "image"
+                                else await extract_answer(gw, row["question"], r["answer"]))
                         r["pred"], r["score"] = pred, eval_score(row["answer"], pred, row["answer_format"])
                     results.append(r)
                 hits = {m: next(x for x in results[-3:] if x["method"] == m)["ranked_page_nos"][:3] for m in ("text", "image", "mix")}
@@ -109,5 +129,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://rag-api:8000")
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--rescore-image-only", action="store_true", help="re-score stored results, no model calls")
     args = parser.parse_args()
-    asyncio.run(main(args.base, args.rounds))
+    if args.rescore_image_only:
+        gold = {g["id"]: g for g in map(json.loads, (OUT / "goldset.jsonl").read_text().splitlines())}
+        rows = rescore_image_only([json.loads(line) for line in (OUT / "results.jsonl").read_text().splitlines()], gold)
+        (OUT / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        print(f"re-scored image-only rows in {OUT / 'results.jsonl'}")
+    else:
+        asyncio.run(main(args.base, args.rounds))

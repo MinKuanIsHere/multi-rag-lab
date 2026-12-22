@@ -19,6 +19,27 @@ def test_summarise_stages():
     assert s["ranked_page_nos"] == [5, 1, 3] and s["step_ms"] == {"rerank": 900}
 
 
+def test_image_page_pred():
+    from eval.run_eval import image_page_pred
+    assert image_page_pred("Page 3. This page shows three people") == "3"
+    assert image_page_pred("This image is shown on page 7 (p.7). The page displays") == "7"
+    assert image_page_pred("這張圖在第五頁") == "5"
+    assert image_page_pred("Based on the provided pages, the image cannot be found.") == "Not answerable"
+
+
+def test_rescore_image_only(tmp_path):
+    import json
+    from eval.run_eval import rescore_image_only
+    gold = {"d1": {"id": "d1", "input_type": "image", "answer": "3", "answer_format": "Int"},
+            "d2": {"id": "d2", "input_type": "text", "answer": "x", "answer_format": "Str"}}
+    rows = [{"round": 1, "id": "d1", "answer": "Page 3. A slide", "pred": "3: a slide", "score": 0.0, "error": None},
+            {"round": 2, "id": "d1", "answer": "Page 3.", "pred": None, "score": None, "error": None},
+            {"round": 1, "id": "d2", "answer": "x", "pred": "x", "score": 1.0, "error": None}]
+    out = rescore_image_only(rows, gold)
+    assert (out[0]["pred"], out[0]["score"]) == ("3", 1.0)
+    assert out[1]["score"] is None and out[2] == rows[2]  # only round-1 image-only rows are scored
+
+
 def test_case_title():
     assert case_title(3, "GPL-Graduate-Studies-Professional-Learning-Brochure-Jul-2021.pdf") == \
         "case_03_gpl-graduate-studies-pro"
