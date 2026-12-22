@@ -67,11 +67,12 @@ def worked_examples(results: list[dict], gold: dict) -> list[dict]:
 def page_reference_mismatches(results: list[dict], gold: dict) -> list[dict]:
     """Questions that say "page N" where N is not a gold PDF page (printed page labels differ from PDF order)."""
     rows = _first(results, gold)
-    out = []
+    out, seen = [], set()
     for qid, g in gold.items():
         match = PAGE_REF.search(g.get("question") or "")
-        if not match or int(match.group(1)) in g["gold_pages"]:
+        if not match or int(match.group(1)) in g["gold_pages"] or g["question"] in seen:  # one per paired question
             continue
+        seen.add(g["question"])
         ranks = {r["method"]: gold_rank(r["ranked_page_nos"], g["gold_pages"]) for r in rows if r["id"] == qid}
         out.append({"id": qid, "mentioned": int(match.group(1)), "gold_pages": g["gold_pages"], "ranks": ranks})
     return out
@@ -164,6 +165,28 @@ def paired(results: list[dict], gold: dict) -> dict[str, dict[str, tuple[float, 
 def rerank_effect(results: list[dict], gold: dict) -> dict[str, tuple[float, float]]:
     return {m: (s["page_ref"], s["rerank"]) for m, s in stage_hit1(results, gold).items()
             if "page_ref" in s and "rerank" in s}
+
+
+def page_ref_questions(results: list[dict], gold: dict) -> dict:
+    """Only the questions that named a page: how often the referenced pages held the gold page, and Hit@1 per stage."""
+    rows = [r for r in _first(results, gold) if r.get("page_refs") and r.get("stage_rankings") and not r.get("error")]
+    gold_in = {r["id"] for r in rows if set(r["page_refs"]) & set(gold[r["id"]]["gold_pages"])}
+    return {"questions": len({r["id"] for r in rows}), "gold_in_refs": len(gold_in),
+            "by_stage": {m: {s: mean(_hit(r, gold, r["stage_rankings"][s]) for r in sel)
+                             for s in ("retrieve", "page_ref", "rerank")} for m, sel in _by_method(rows).items()}}
+
+
+def text_coverage(results: list[dict], gold: dict) -> dict | None:
+    """Documents where text RAG found no text layer at all, and Hit@1 of every method on the other documents."""
+    rows = _first(results, gold)
+    text_rows = lambda d: [r for r in rows if r["method"] == "text" and gold[r["id"]]["doc_id"] == d]  # noqa: E731
+    docs = [d for d in dict.fromkeys(gold[r["id"]]["doc_id"] for r in rows)
+            if text_rows(d) and all(r.get("error") for r in text_rows(d))]
+    if not docs:
+        return None
+    rest = [r for r in rows if gold[r["id"]]["doc_id"] not in docs]
+    return {"docs": docs, "questions": len({r["id"] for r in rows if gold[r["id"]]["doc_id"] in docs}),
+            "hit1_on_text_docs": {m: mean(_hit(r, gold) for r in sel) for m, sel in _by_method(rest).items()}}
 
 
 def page_ref_effect(results: list[dict], gold: dict) -> tuple[dict[str, tuple[float, float]], int]:

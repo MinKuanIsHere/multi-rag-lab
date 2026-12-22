@@ -12,7 +12,7 @@ from rag_api.models import ModelSpec
 from . import figures
 from .figures import LABELS
 from .findings import (INPUT_TYPES, METHODS, STAGES, hit1, page_reference_mismatches, rerank_effect, rrf_finding,
-                       stage_hit1, tradeoff, worked_examples)
+                       stage_hit1, text_coverage, tradeoff, worked_examples)
 from .report import textless_pages
 
 TOP_N = 5  # pages retrieved per method (rag_api.config.RETRIEVE_N)
@@ -133,6 +133,11 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
     findings = []
     if rrf:
         findings.append(rrf_sentence(rrf))
+    coverage = text_coverage(results, gold) if have else None
+    if coverage:
+        findings.append(_esc(f"{len(coverage['docs'])} documents have no text layer, so text RAG found nothing for "
+                             f"their {coverage['questions']} questions; on the other documents Hit@1 was ") +
+                        ", ".join(f"{LABELS[m]} {v:.2f}" for m, v in coverage["hit1_on_text_docs"].items()) + ".")
     if "retrieve_plain" in stages.get("mix", {}):
         findings.append(f"Fusion fix: mixed RAG's Hit@1 after retrieval was {stages['mix']['retrieve_plain']:.2f} "
                         f"with plain RRF and {stages['mix']['retrieve']:.2f} when pages without a text layer keep "

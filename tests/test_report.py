@@ -110,6 +110,19 @@ def test_rerank_paragraph_uses_data():
     assert "1 question named a page" in text
 
 
+def test_page_ref_subset_and_textless_paragraphs():
+    text = _text(_v4_report())
+    assert "the referenced pages held the gold page in 1 of 1" in text
+    from tests.test_findings import GOLD, _results
+    gold = {k: {**g, "id": k, "question": "q", "answer": "1", "answer_format": "Int"} for k, g in GOLD.items()}
+    rows = [{"answer": "a", "pred": "1", "tokens_out": 5, "llm_calls": 3, "case_id": 1, "turn_id": 1, "error": None, **r}
+            for r in _results()]
+    rows = [{**r, "error": "no text found in this document", "ranked_page_nos": [], "stage_rankings": {}}
+            if r["method"] == "text" and gold.get(r["id"], {}).get("doc_id") == "b.pdf" else r for r in rows]
+    text = _text(build_report(rows, gold, ingest_ms={}, run_date="2026-12-22", models=model_specs({})))
+    assert "1 of 2 documents (b.pdf) have no text layer" in text
+
+
 def test_v4_report_zh():
     zh = _v4_report("zh-TW")
     assert "rerank" in zh and not re.search(r"Trade-off: Hit@1 against", _text(zh))

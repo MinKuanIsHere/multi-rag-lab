@@ -69,6 +69,21 @@ def test_stage_effects():
     assert per_method["text"] == approx((1 / 3, 0.5)) and questions == 1
 
 
+def test_page_ref_questions():
+    found = findings.page_ref_questions(_results(), GOLD)
+    assert found["questions"] == 1 and found["gold_in_refs"] == 1
+    assert found["by_stage"]["text"] == approx({"retrieve": 0.0, "page_ref": 1.0, "rerank": 1.0})
+
+
+def test_text_coverage():
+    rows = [{**r, "error": "no text found in this document", "ranked_page_nos": [], "stage_rankings": {}}
+            if r["method"] == "text" and GOLD.get(r["id"], {}).get("doc_id") == "b.pdf" else r for r in _results()]
+    cov = findings.text_coverage(rows, GOLD)
+    assert cov["docs"] == ["b.pdf"] and cov["questions"] == 3
+    assert cov["hit1_on_text_docs"]["text"] == approx(1 / 3) and cov["hit1_on_text_docs"]["image"] == 1.0
+    assert findings.text_coverage(_results(), GOLD) is None
+
+
 def test_old_results_without_stages():
     old = [{k: v for k, v in r.items() if k not in ("stage_rankings", "page_refs")} for r in _results()]
     assert findings.stage_hit1(old, GOLD) == {} and findings.rerank_effect(old, GOLD) == {}

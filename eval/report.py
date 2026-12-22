@@ -172,6 +172,12 @@ T = {
                         "references, all questions): {items}.",
         "disc_pageref_n": "{q} questions named a page. Page references changed Hit@1 (after retrieval → after page "
                           "references, all questions): {items}.",
+        "disc_pageref_sub": "On those questions alone, the referenced pages held the gold page in {gold_in} of {q} "
+                            "cases, and Hit@1 went (after retrieval → after page references → after rerank): {items}. "
+                            "The rule only adds candidates; whether the gold page then comes first depends on a "
+                            "reranker that can tell the candidates apart.",
+        "disc_textless": "{k} of {d} documents ({docs}) have no text layer, so text RAG returned no pages for their "
+                         "{q} questions. On the other documents, Hit@1 after rerank was: {items}.",
         "disc_fusion": "Fusion: mixed RAG's Hit@1 after retrieval was {plain} with plain RRF and {fused} when pages "
                        "without a text layer keep their image rank.",
         "disc_pairs": "Attaching the evidence image to the same question changed Hit@1 {hits} and answer score "
@@ -261,6 +267,8 @@ T = {
         "disc_rerank": "Rerank 讓 Hit@1 改變（頁碼感知後 → rerank 後）：{items}。每題成本中位數為 {costs}；{total} 次 rerank 中有 {fallbacks} 次回覆無法解析，沿用檢索順序。",
         "disc_pageref": "{q} 題提到頁碼。頁碼感知讓 Hit@1 改變（檢索後 → 頁碼感知後，全部題目）：{items}。",
         "disc_pageref_n": "{q} 題提到頁碼。頁碼感知讓 Hit@1 改變（檢索後 → 頁碼感知後，全部題目）：{items}。",
+        "disc_pageref_sub": "只看這些題目：提到的頁面在 {q} 題中有 {gold_in} 題包含正確頁；Hit@1 變化（檢索後 → 頁碼感知後 → rerank 後）：{items}。這條規則只負責加入候選，正確頁能否排到第一，取決於 reranker 能否分辨這些候選。",
+        "disc_textless": "{d} 份文件中有 {k} 份（{docs}）沒有文字層，因此文字 RAG 在這些文件的 {q} 題都找不到任何頁面。在其他文件上，rerank 後的 Hit@1 為：{items}。",
         "disc_fusion": "融合方式：混合 RAG 檢索後的 Hit@1，plain RRF 為 {plain}，讓沒有文字層的頁面保留圖片排名後為 {fused}。",
         "disc_pairs": "同一個問題附上證據圖後，Hit@1 改變 {hits}，答案分數改變 {scores}（文字 → 文字＋圖片）。",
         "disc_examples": "實例（每種輸入類型一題，完整列表見附錄）：{items}。",
@@ -385,10 +393,20 @@ def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[st
                                                       y_label="Hit@1 / score", y_max=1.0)))
 
     paragraphs = []
+    coverage = findings.text_coverage(results, gold)
+    if coverage:
+        docs_in_run = len({gold[r["id"]]["doc_id"] for r in first})
+        paragraphs.append(t["disc_textless"].format(
+            k=len(coverage["docs"]), d=docs_in_run, docs=html.escape(", ".join(coverage["docs"])), q=coverage["questions"],
+            items=t["sep"].join(f"{METHOD_NAMES[m]} {v:.2f}" for m, v in coverage["hit1_on_text_docs"].items())))
     page_ref, questions = findings.page_ref_effect(results, gold)
     if page_ref:
         key = "disc_pageref" if questions == 1 else "disc_pageref_n"
-        paragraphs.append(t[key].format(q=questions, items=_arrows(page_ref, t["sep"])))
+        sub = findings.page_ref_questions(results, gold)
+        steps_text = t["sep"].join(f"{METHOD_NAMES[m]} " + " → ".join(f"{v[s]:.2f}" for s in ("retrieve", "page_ref", "rerank"))
+                                   for m, v in sub["by_stage"].items())
+        paragraphs.append(t[key].format(q=questions, items=_arrows(page_ref, t["sep"])) + " " +
+                          t["disc_pageref_sub"].format(gold_in=sub["gold_in_refs"], q=sub["questions"], items=steps_text))
     rerank = findings.rerank_effect(results, gold)
     if rerank:
         costs = t["sep"].join(f"{METHOD_NAMES[m]} {_s(v['rerank'])}" for m, v in steps.items() if "rerank" in v)

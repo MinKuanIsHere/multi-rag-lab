@@ -63,6 +63,13 @@ def test_worked_examples_one_per_type():
     assert examples[1]["case_id"] == 2 and examples[1]["methods"]["text"]["rank"] is None
 
 
+def test_page_reference_mismatch_once_per_question():
+    results, gold = _data()
+    gold["g09"] = {**gold["g01"], "id": "g09", "input_type": "text+image"}  # the paired twin of g01
+    results += [{**r, "id": "g09"} for r in results if r["id"] == "g01" and r["round"] == 1]
+    assert [f["id"] for f in page_reference_mismatches(results, gold)] == ["g01"]
+
+
 def test_page_reference_mismatch():
     results, gold = _data()
     found = page_reference_mismatches(results, gold)
