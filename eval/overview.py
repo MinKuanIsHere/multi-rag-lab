@@ -153,9 +153,8 @@ Each method retrieves pages on its own and answers with the same generator, prom
 A small evaluation on MMLongBench-Doc measures which method suits which kind of question, and at what cost.</p>
 <h2>Highlights</h2><ul>{"".join(f"<li>{h}</li>" for h in highlights)}</ul>
 <h2>How it works</h2>
-{_figure(figures.system_svg(), "System: who talks to whom.")}
-{_figure(figures.methods_svg(models), "How the three methods differ, step by step.")}
-{_figure(figures.ingest_svg(), "Ingest: from an upload to the two per-case indices.")}
+{_figure(figures.system_svg(models), "System: tools in rag-api and the models behind the LiteLLM proxy.")}
+{_figure(figures.pipeline_svg(models), "Pipeline: offline indexing, then each method searches its own index for every question.")}
 <h2>Models</h2><table><tr><th>Model</th><th>Role</th><th>Access</th></tr>{model_rows}</table>
 <h2>Results</h2>{results_html}
 <h2>Worked examples</h2><p>One evaluation question per input type: the pages each method put first.</p>{examples}

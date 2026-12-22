@@ -78,8 +78,8 @@ T = {
         "h_methods": "2 Methods", "h_sys": "2.1 System", "h_data": "2.2 Dataset", "h_design": "2.3 Design and procedure",
         "h_measures": "2.4 Measures", "h_settings": "2.5 Experimental settings",
         "h_repro": "2.6 Software and reproducibility",
-        "sys": "Figure 1 shows the system, Figure 2 how the three methods differ step by step, and Figure 3 the "
-               "ingest pipeline. PDFs are rendered to one image per page with PixelRAG {pixelrag} and their "
+        "sys": "Figure 1 shows the system, Figure 2 the retrieval pipeline (offline indexing, online questions), and "
+               "Table 2 what each method embeds and searches for each input type. PDFs are rendered to one image per page with PixelRAG {pixelrag} and their "
                "text is extracted per page. Text chunks are embedded with bge-m3 {bgem3}, page images with a "
                "multimodal embedding model, and both are stored in per-document FAISS indices {faiss}. Text RAG "
                "searches chunks and maps them to pages; image RAG searches page images (query images are embedded "
@@ -89,16 +89,26 @@ T = {
                "footer) join the candidates; the generator model then reranks them in one listwise call, seeing only "
                "that method's evidence (page text, page images, or both), and the top 3 go to the generator. Every "
                "model call goes through a LiteLLM proxy {litellm}, which records tokens and latency.",
-        "fig_arch": "System architecture. All model calls pass through the LiteLLM proxy.",
-        "fig_methods": "How the three methods differ: what is embedded, retrieved and reranked at each step, and "
-                       "which model does it.",
-        "fig_ingest": "Ingest pipeline. Page metadata (file, page number) is stored with every page; the vectors "
-                      "carry none.",
+        "fig_arch": "System architecture: the tools inside rag-api and the models behind the LiteLLM proxy. Every "
+                    "model call passes through LiteLLM, which logs tokens and latency.",
+        "fig_pipeline": "Retrieval pipeline. Offline, every upload becomes a text index and an image index. Online, "
+                        "text RAG searches only the text index, image RAG only the image index and mixed RAG both, "
+                        "whatever the input type; each then adds pages named in the question, reranks and answers.",
+        "input_caption": "What each method embeds and searches for each input type.",
+        "input_head": ["", "text", "image", "text + image"],
+        "input_rows": [
+            ["Text RAG (text index)", "question → text embedding", "caption of the image (generator) → text "
+             "embedding; the image never reaches the text index", "question + caption → text embedding"],
+            ["Image RAG (image index)", "question → multimodal embedding, compared with page images",
+             "image → multimodal embedding", "question and image → one multimodal embedding"],
+            ["Mixed RAG (both indexes)", "both of the above, fused by RRF", "caption for the text side, image for "
+             "the image side, fused", "both of the above, fused by RRF"],
+        ],
         "data": "Questions come from MMLongBench-Doc {mmlb}: answerable, single-evidence-page questions on "
                 "documents of at most 60 pages. Per document: four text questions (three with chart, table or figure "
                 "evidence and one pure-text where available); the three visual ones again with the largest embedded "
                 "picture of their evidence page attached (text+image, paired with their text twin); and three "
-                "image-only queries cut from other pages, whose reference answer is the page number (Table 2).",
+                "image-only queries cut from other pages, whose reference answer is the page number (Table 3).",
         "data_caption": "Documents and questions.",
         "design": "Each document is ingested once into its own case; every question is a turn that runs the three "
                   "methods concurrently with the same generator, prompt template and k. The whole set was run "
@@ -204,11 +214,17 @@ T = {
                ("RQ3", "頁碼感知與 listwise rerank 分別讓各方法的檢索改變多少？")],
         "h_methods": "2 Methods（方法）", "h_sys": "2.1 系統", "h_data": "2.2 資料集", "h_design": "2.3 設計與流程",
         "h_measures": "2.4 指標", "h_settings": "2.5 實驗設定", "h_repro": "2.6 軟體與可重現性",
-        "sys": "系統如 Figure 1，三種方法在各步驟的差異如 Figure 2，ingest 流程如 Figure 3。PDF 以 PixelRAG {pixelrag} 渲染成每頁一張圖，並逐頁抽出文字。文字 chunk 以 bge-m3 {bgem3} 做 embedding，頁面圖片以多模態 embedding 模型處理，兩者分別存入每份文件自己的 FAISS 索引 {faiss}。文字 RAG 檢索 chunk 再對應到頁面；圖片 RAG 檢索頁面圖片（查詢圖片直接做 embedding）；混合 RAG 以 RRF {rrf} 融合兩份頁面排名，沒有文字層的頁面以其圖片排名補上文字排名。每種方法先檢索 10 個候選頁；問題中提到的頁面（「page 5」，依 PDF 頁碼或頁首頁尾的印刷頁碼）加入候選；再由生成模型以一次 listwise 呼叫 rerank，且只看該方法自己的證據（頁面文字、頁面圖片或兩者），前 3 頁交給生成模型。所有模型呼叫都經過 LiteLLM proxy {litellm}，記錄 token 與延遲。",
-        "fig_arch": "系統架構。所有模型呼叫都經過 LiteLLM proxy。",
-        "fig_methods": "三種方法的差異：每一步 embedding 與檢索的內容，以及使用的模型。",
-        "fig_ingest": "Ingest 流程。每一頁都存有頁面 metadata（檔案、頁碼），但向量本身不含頁碼。",
-        "data": "題目取自 MMLongBench-Doc {mmlb}：可回答、證據只在單一頁、文件不超過 60 頁的題目。每份文件：4 題文字題（3 題證據為圖表、1 題純文字，若有）；同樣 3 題圖表題再附上證據頁最大的內嵌圖片（文字＋圖片題，與對應的文字題成對）；以及從其他頁面截取的 3 題純圖片題，標準答案為頁碼（Table 2）。",
+        "sys": "系統如 Figure 1，檢索流程（離線建索引、線上提問）如 Figure 2，各方法對每種輸入 embed 什麼、查哪個索引如 Table 2。PDF 以 PixelRAG {pixelrag} 渲染成每頁一張圖，並逐頁抽出文字。文字 chunk 以 bge-m3 {bgem3} 做 embedding，頁面圖片以多模態 embedding 模型處理，兩者分別存入每份文件自己的 FAISS 索引 {faiss}。文字 RAG 檢索 chunk 再對應到頁面；圖片 RAG 檢索頁面圖片（查詢圖片直接做 embedding）；混合 RAG 以 RRF {rrf} 融合兩份頁面排名，沒有文字層的頁面以其圖片排名補上文字排名。每種方法先檢索 10 個候選頁；問題中提到的頁面（「page 5」，依 PDF 頁碼或頁首頁尾的印刷頁碼）加入候選；再由生成模型以一次 listwise 呼叫 rerank，且只看該方法自己的證據（頁面文字、頁面圖片或兩者），前 3 頁交給生成模型。所有模型呼叫都經過 LiteLLM proxy {litellm}，記錄 token 與延遲。",
+        "fig_arch": "系統架構：rag-api 內的工具，以及 LiteLLM proxy 後面的模型。所有模型呼叫都經過 LiteLLM，記錄 token 與延遲。",
+        "fig_pipeline": "檢索流程。離線時，每個上傳檔案建成一個文字索引與一個圖片索引。線上時，不論輸入類型，文字 RAG 只查文字索引、圖片 RAG 只查圖片索引、混合 RAG 兩者都查；之後各自加入問題提到的頁面、rerank 並回答。",
+        "input_caption": "各方法對每種輸入類型 embed 的內容與查詢的索引。",
+        "input_head": ["", "文字", "圖片", "文字＋圖片"],
+        "input_rows": [
+            ["文字 RAG（文字索引）", "問題 → 文字 embedding", "由生成模型為圖片寫 caption → 文字 embedding；圖片本身不會進入文字索引", "問題 + caption → 文字 embedding"],
+            ["圖片 RAG（圖片索引）", "問題 → 多模態 embedding，與頁面圖片比對", "圖片 → 多模態 embedding", "問題與圖片 → 一個多模態 embedding"],
+            ["混合 RAG（兩個索引）", "以上兩者，以 RRF 融合", "文字端用 caption、圖片端用圖片，再融合", "以上兩者，以 RRF 融合"],
+        ],
+        "data": "題目取自 MMLongBench-Doc {mmlb}：可回答、證據只在單一頁、文件不超過 60 頁的題目。每份文件：4 題文字題（3 題證據為圖表、1 題純文字，若有）；同樣 3 題圖表題再附上證據頁最大的內嵌圖片（文字＋圖片題，與對應的文字題成對）；以及從其他頁面截取的 3 題純圖片題，標準答案為頁碼（Table 3）。",
         "data_caption": "文件與題目。",
         "design": "每份文件只 ingest 一次，成為獨立的 case；每一題是一個 turn，三種方法以相同的生成模型、prompt 模板與 k 同時執行。整套題目共跑 {r} 輪；準確度取第 1 輪（temperature 0），延遲與 token 取所有輪次的中位數。",
         "measures": "Hit@k：前 k 個檢索頁中含任一正確頁即為 1；MRR：第一個正確頁排名的倒數（未命中為 0）。答案依 MMLongBench-Doc 官方規則評分 {mmlb}：先由評分模型抽出短答案，整數需相等、浮點數容許 1%、字串用 ANLS ≥ 0.5 {stvqa}、列表逐項比對。純圖片題問的是「這張圖在哪一頁」，答案以整數規則與正確的 PDF 頁碼比對。",
@@ -408,6 +424,7 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
 
     # --- tables and figures ----------------------------------------------------------------------
     rq = d.table(t["rq_caption"], ["", t["question"]], [[a, b] for a, b in t["rq"]])
+    input_table = d.table(t["input_caption"], t["input_head"], t["input_rows"])
     data_rows = []
     for doc in docs:
         counts = [sum(1 for g in gold.values() if g["doc_id"] == doc and g["input_type"] == x) for x in INPUT_TYPES]
@@ -435,9 +452,8 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
         return {m: [(acc[(m, x)][key][idx] if idx is not None else acc[(m, x)][key]) if (m, x) in acc else None
                     for x in types] for m in METHODS}
 
-    fig_arch = d.figure(t["fig_arch"], figures.system_svg())
-    fig_methods = d.figure(t["fig_methods"], figures.methods_svg(models))
-    fig_ingest = d.figure(t["fig_ingest"], figures.ingest_svg())
+    fig_arch = d.figure(t["fig_arch"], figures.system_svg(models))
+    fig_pipeline = d.figure(t["fig_pipeline"], figures.pipeline_svg(models))
     fig_hit = d.figure(t["fig_hit"], figures.bar_chart(types, series("hit", 0), y_label="Hit@1", y_max=1.0))
     fig_mrr = d.figure(t["fig_mrr"], figures.bar_chart(types, series("mrr"), y_label="MRR", y_max=1.0))
     fig_score = d.figure(t["fig_score"], figures.bar_chart(types, series("score"), y_label="Answer score", y_max=1.0))
@@ -520,7 +536,7 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h2>{t['abstract']}</h2><div class="abstract">{abstract}<p>{t['keywords']}</p></div>
 <h2>{t['h_intro']}</h2><p>{d.fill(t['intro'])}</p>{rq}
 <h2>{t['h_methods']}</h2>
-<h3>{t['h_sys']}</h3><p>{d.fill(t['sys'])}</p>{fig_arch}{fig_methods}{fig_ingest}
+<h3>{t['h_sys']}</h3><p>{d.fill(t['sys'])}</p>{fig_arch}{fig_pipeline}{input_table}
 <h3>{t['h_data']}</h3><p>{d.fill(t['data'])}</p>{data_table}
 <h3>{t['h_design']}</h3><p>{t['design'].format(r=rounds)}</p>
 <h3>{t['h_measures']}</h3><p>{d.fill(t['measures'])}</p>

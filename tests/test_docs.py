@@ -4,14 +4,15 @@ ROOT = Path(__file__).resolve().parent.parent
 READMES = ("README.md", "README.zh-TW.md")
 
 
-def test_readmes_show_the_three_diagrams():
+def test_readmes_show_the_two_diagrams():
     for name in READMES:
         text = (ROOT / name).read_text()
-        for fig in ("system", "methods", "ingest"):
+        for fig in ("system", "pipeline"):
             assert f"docs/figures/{fig}.svg" in text, (name, fig)
-        assert "```mermaid" not in text, name
-    for fig in ("system", "methods", "ingest"):
+        assert "methods.svg" not in text and "ingest.svg" not in text and "```mermaid" not in text, name
+    for fig in ("system", "pipeline"):
         assert (ROOT / "docs" / "figures" / f"{fig}.svg").stat().st_size > 1000
+    assert not (ROOT / "docs" / "figures" / "methods.svg").exists()
 
 
 def test_readmes_v4():

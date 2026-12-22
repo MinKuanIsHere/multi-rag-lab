@@ -62,7 +62,7 @@ def test_figures_are_inline_svg():
 
 def test_models_table():
     html = _report()
-    table = re.search(r"Table 3\.</b>.*?</table>", html, re.S).group(0)
+    table = re.search(r"Table 4\.</b>.*?</table>", html, re.S).group(0)  # 1 RQs, 2 input types, 3 data, 4 models
     assert table.count("H100 with vLLM") == 3 and table.count("OpenRouter API") == 1
     for word in ("Alibaba", "BAAI", "MongoDB"):
         assert word not in html
@@ -115,14 +115,18 @@ def test_v4_report_zh():
     assert "rerank" in zh and not re.search(r"Trade-off: Hit@1 against", _text(zh))
 
 
-def test_report_has_three_diagrams():
-    titles = re.findall(r"<svg[^>]*><title>([^<]+)</title>", _report())
-    assert titles[:3] == ["System architecture", "How the three methods differ", "Ingest pipeline"]
+def test_report_has_two_diagrams_and_input_table():
+    html = _report()
+    titles = re.findall(r"<svg[^>]*><title>([^<]+)</title>", html)
+    assert titles[:2] == ["System architecture", "Retrieval pipeline: offline indexing and online questions"]
+    table = re.search(r"What each method embeds and searches.*?</table>", html, re.S).group(0)
+    for cell in ("Text RAG", "Image RAG", "Mixed RAG", "text + image", "caption"):
+        assert cell in table, cell
 
 
 def test_models_table_follows_env():
     html = _report(models=model_specs({"GEN_MODEL": "openai/other-gen"}))
-    table = re.search(r"Table 3\.</b>.*?</table>", html, re.S).group(0)
+    table = re.search(r"Table 4\.</b>.*?</table>", html, re.S).group(0)
     assert "other-gen" in table and "Qwen4" not in table
 
 

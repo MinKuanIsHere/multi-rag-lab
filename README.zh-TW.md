@@ -122,9 +122,10 @@ services:
 
 ## 3. 固定流程（Pipelines）
 
+![檢索流程：離線時每個上傳檔案建成文字索引與圖片索引；線上時每種方法只查自己的索引，再加入問題提到的頁面、rerank 並回答](docs/figures/pipeline.svg)
+
 ### 3.1 Ingest（上傳時執行一次，三種 method 共用產物）
 
-![Ingest 流程：PDF 與 HTML/URL 轉成頁面圖片與頁面文字，再切 chunk，建立兩個 per-case 索引](docs/figures/ingest.svg)
 - PDF：一頁 = 一個檢索單位（PixelRAG 對 PDF 不再切塊），與 MMLongBench 的 `evidence_pages` 對齊。
 - PDF 文字由 poppler 的 `pdftotext` 抽取（PixelRAG 不抽 PDF 文字；poppler 已是它的依賴，不新增套件）。
 - HTML/URL：單位是 tile（縱向長條），文字只有整頁一份、無法對應到 tile，因此 text 欄的命中只顯示「網頁」，**不納入評測**。pixelshot 以無 sandbox 的 Chromium 執行，只開啟可信任的網址。
@@ -132,7 +133,15 @@ services:
 
 ### 3.2 Query（每個 turn × 每個 method）
 
-![三種方法在各步驟的差異，以及每一步使用的模型](docs/figures/methods.svg)
+不論輸入類型，每種方法只查自己的索引：
+
+| | 文字輸入 | 圖片輸入 | 文字＋圖片輸入 |
+|---|---|---|---|
+| **文字 RAG**（文字索引） | 問題 → 文字 embedding | 由生成模型為圖片寫 caption → 文字 embedding；圖片本身不會進入文字索引 | 問題 + caption → 文字 embedding |
+| **圖片 RAG**（圖片索引） | 問題 → 多模態 embedding，與頁面圖片比對 | 圖片 → 多模態 embedding | 問題與圖片 → 一個多模態 embedding |
+| **混合 RAG**（兩個索引） | 以上兩者，以 RRF 融合 | 文字端用 caption、圖片端用圖片，再融合 | 以上兩者，以 RRF 融合 |
+
+逐步說明：
 
 | 步驟 | text | image | mix |
 |---|---|---|---|
@@ -257,7 +266,7 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ### 6.4 報告 `report.html`
 
-輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 5–7 與內嵌 SVG 圖；Figure 1–3 為三張架構圖；3.3 另有 Hit@1 對 token 與時間的取捨圖、各階段 Hit@1、Hit@k 曲線、每答對一題的 token、各步驟時間堆疊圖、各文件熱圖、正確頁排名分布與成對的圖片效果）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
+輸出兩份：`data/eval/report.html`（英文）與 `data/eval/report.zh-TW.html`（繁體中文），內容相同，採學術報告格式並標明為未經同儕審查的個人實驗：結構化摘要；1 Introduction；2 Methods（系統、資料集、設計、指標、含模型與存取方式的實驗設定、可重現性）；3 Results（Table 6–8 與內嵌 SVG 圖；Figure 1–2 為系統架構圖與流程圖，Table 2 為輸入 × 方法對照表；3.3 另有 Hit@1 對 token 與時間的取捨圖、各階段 Hit@1、Hit@k 曲線、每答對一題的 token、各步驟時間堆疊圖、各文件熱圖、正確頁排名分布與成對的圖片效果）；4 Discussion；5 Limitations；6 Conclusion；How to cite；經網路查核的編號參考文獻；Appendix A 逐題結果。平台內的「Report」頁也會顯示。
 
 ---
 

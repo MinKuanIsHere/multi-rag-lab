@@ -240,12 +240,12 @@ def _open(width: int, height: int, title: str, marker_id: str) -> list[str]:
             f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{MUTED}"/></marker></defs>']
 
 
-def _box(x, y, w, h, title, lines=(), stroke="#c9ced8", dashed=False) -> str:
+def _box(x, y, w, h, title, lines=(), stroke="#c9ced8", dashed=False, fill="#f6f7f9") -> str:
     """A rounded box: bold title, then muted lines, centred as a block."""
     block = 15 * (1 if title else 0) + 13 * len(lines)
     ty = y + (h - block) / 2 + 11
     dash = ' stroke-dasharray="4 3"' if dashed else ""
-    out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="#f6f7f9" stroke="{stroke}"'
+    out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="{stroke}"'
            f'{dash} stroke-width="{1.6 if stroke != "#c9ced8" else 1}"/>']
     if title:
         out.append(f'<text x="{x + w / 2}" y="{ty:.1f}" text-anchor="middle" font-weight="600" fill="{INK}">'
@@ -268,102 +268,108 @@ def _arrow(points, marker_id: str, label: str = "") -> str:
     return out
 
 
-def system_svg() -> str:
-    """Who talks to whom: clients, the rag_api package, storage, the LiteLLM proxy and the model endpoints."""
-    m = "arr-sys"
-    out = _open(900, 330, "System architecture", m)
-    out.append(f'<rect x="196" y="10" width="228" height="208" rx="8" fill="none" stroke="#c9ced8" '
-               f'stroke-dasharray="5 4"/><text x="310" y="211" text-anchor="middle" font-size="10" fill="{MUTED}">'
-               f'rag_api package (shared code)</text>')
-    out += [
-        _box(10, 20, 150, 48, "Web UI", ["browser · chat · files"]),
-        _box(10, 82, 150, 48, "Evaluation", ["eval scripts"]),
-        _box(10, 150, 150, 48, "Hermes Desktop", ["MCP client"]),
-        _box(212, 22, 196, 104, "rag-api", ["HTTP + SSE", "cases · files · turns · events", "ingest · 3 RAG pipelines"]),
-        _box(212, 140, 196, 56, "mcp", ["MCP tools: create_case,", "ingest, ask"]),
-        _box(196, 256, 228, 60, "SQLite", ["cases · files · pages · chunks", "turns · events (SSE replay)"]),
-        _box(450, 256, 196, 60, "FAISS + page images", ["per case, on disk"]),
-        _box(470, 40, 170, 76, "LiteLLM proxy", ["model aliases · tags", "tokens · latency"]),
-        _box(470, 150, 170, 56, "Postgres", ["spend logs → LiteLLM UI"]),
-        _box(690, 22, 200, 64, "H100 with vLLM", ["generation · judge", "text embedding"]),
-        _box(690, 120, 200, 64, "OpenRouter API", ["image embedding"]),
-        _arrow([(160, 44), (210, 44)], m), _arrow([(160, 106), (210, 106)], m),
-        _arrow([(160, 174), (210, 174)], m),
-        _arrow([(310, 218), (310, 254)], m), _arrow([(400, 218), (500, 254)], m),
-        _arrow([(424, 78), (468, 78)], m), _arrow([(555, 116), (555, 148)], m),
-        _arrow([(640, 64), (688, 54)], m), _arrow([(640, 96), (688, 150)], m),
-    ]
-    out.append("</svg>")
-    return "".join(out)
+TINT = {"text": "#e3effd", "image": "#fdeadf"}  # light fills for the two indexes (method hue, near white)
 
 
-def methods_svg(models) -> str:
-    """Three lanes x five steps; each box says what is embedded, retrieved or reranked and which model does it."""
+def _names(models) -> tuple[str, str, str, str]:
     by = {s.alias: s.display for s in models}
-    gen, temb, iemb, judge = by["gen"], by["text-embed"], by["img-embed"], by["judge"]
-    m = "arr-met"
-    out = _open(1080, 350, "How the three methods differ", m)
-    cols = [(110, "1 Caption (query image only)"), (303, "2 Embed the query"), (496, "3 Retrieve 10 pages"),
-            (689, "4 Rerank"), (882, "5 Generate the answer")]
-    for x, head in cols:
-        out.append(f'<text x="{x + 90}" y="24" text-anchor="middle" font-weight="600" fill="{INK}">{_esc(head)}</text>')
-    lanes = [  # model names go on their own line: they can be long
-        ("text", [("query image → caption", gen), ("question + caption →", temb),
-                  ("top text chunks → pages", "FAISS text index"), ("10 candidates as text", "ranked by", gen),
-                  ("top-3 pages as text →", gen)]),
-        ("image", [("none: the image", "is embedded directly"), ("question + image →", iemb),
-                   ("top page images", "FAISS image index"), ("10 candidates as images", "ranked by", gen),
-                   ("top-3 page images", "+ query image →", gen)]),
-        ("mix", [("caption for the text side", gen), (f"text side → {temb}", "image side →", iemb),
-                 ("both rankings fused (RRF k=60);", "text-less pages keep", "their image rank"),
-                 ("10 candidates as", "images + text, ranked by", gen),
-                 ("top-3 page images + text", "+ query image →", gen)]),
+    return by["gen"], by["text-embed"], by["img-embed"], by["judge"]
+
+
+def system_svg(models) -> str:
+    """Clients, rag-api with its tools and storage, the LiteLLM proxy and the models behind it."""
+    gen, temb, iemb, judge = _names(models)
+    m = "arr-sys"
+    out = _open(1010, 320, "System architecture", m)
+    out.append(f'<rect x="196" y="10" width="370" height="298" rx="8" fill="none" stroke="#c9ced8" '
+               f'stroke-dasharray="5 4"/><text x="381" y="30" text-anchor="middle" font-weight="600" fill="{INK}">'
+               f'rag-api (FastAPI, Python 3.12)</text>')
+    out += [
+        _box(10, 40, 150, 76, "Web UI", ["HTML/JS, SSE", "marked, DOMPurify"]),
+        _box(10, 140, 150, 60, "Evaluation", ["eval scripts (HTTP)"]),
+        _box(212, 44, 338, 72, "Ingest tools", ["PixelRAG render (poppler, 200 DPI)", "pdftotext · pixelshot (Chromium)"]),
+        _box(212, 128, 338, 72, "Retrieval", ["text / image / mixed pipelines, RRF fusion",
+                                              "page references, listwise rerank"]),
+        _box(212, 212, 338, 84, "Storage", ["SQLite: cases · files · pages · chunks · turns · events",
+                                            "FAISS: text index + image index per case", "page images (JPEG) on disk"]),
+        _box(604, 50, 170, 96, "LiteLLM proxy", ["aliases: gen · judge", "text-embed · img-embed",
+                                                 "logs tokens, latency, tags"]),
+        _box(604, 196, 170, 60, "Postgres", ["spend logs → LiteLLM UI"]),
+        _box(800, 14, 200, 152, "H100 with vLLM", [gen, "caption · rerank · answer", temb, "text embedding", judge,
+                                                   "judge (evaluation only)"]),
+        _box(800, 196, 200, 76, "OpenRouter API", [iemb, "image and text+image", "embedding"]),
+        _arrow([(160, 78), (194, 78)], m), _arrow([(160, 170), (194, 170)], m),
+        _arrow([(566, 98), (602, 98)], m), _arrow([(689, 146), (689, 194)], m),
+        _arrow([(774, 90), (798, 90)], m), _arrow([(774, 120), (798, 226)], m),
     ]
-    for li, (method, steps) in enumerate(lanes):
-        y = 40 + li * 84
-        out.append(f'<rect x="10" y="{y}" width="6" height="68" rx="2" fill="{COLORS[method]}"/>'
-                   f'<text x="24" y="{y + 39}" font-weight="600" fill="{INK}">{LABELS[method]}</text>')
-        for si, (x, _) in enumerate(cols):
-            out.append(_box(x, y, 180, 68, "", steps[si], stroke=COLORS[method],
-                            dashed=method == "image" and si == 0))
-            if si < 4:
-                out.append(_arrow([(x + 180, y + 34), (x + 193, y + 34)], m))
-    out.append(f'<text x="540" y="306" text-anchor="middle" font-size="11" fill="{MUTED}">'
-               f'Page references: pages a question names ("page 5", "slide 12", also in Chinese) join the candidates before rerank '
-               f'(PDF page number or printed page number).</text>'
-               f'<text x="540" y="324" text-anchor="middle" font-size="11" fill="{MUTED}">'
-               f'Same generator, reranker, prompt and k for all three. Evaluation only: answers are scored by '
-               f'{_esc(judge)} (judge).</text>')
+    out.append(f'<text x="584" y="90" text-anchor="middle" font-size="9.5" fill="{MUTED}">all</text>'
+               f'<text x="584" y="114" text-anchor="middle" font-size="9.5" fill="{MUTED}">calls</text>')
     out.append("</svg>")
     return "".join(out)
 
 
-def ingest_svg() -> str:
-    """Upload -> page images + page text -> chunks -> the two per-case indices."""
-    m = "arr-ing"
-    out = _open(900, 300, "Ingest pipeline", m)
+def pipeline_svg(models) -> str:
+    """Offline: an upload becomes a text index and an image index. Online: three lanes, each searching its own
+    index whatever the input, then page references, rerank and the answer, each on that method's own evidence."""
+    gen, temb, iemb, _ = _names(models)
+    m = "arr-pipe"
+    out = _open(1180, 580, "Retrieval pipeline: offline indexing and online questions", m)
+    head = lambda y, text: f'<text x="10" y="{y}" font-weight="700" font-size="13" fill="{INK}">{_esc(text)}</text>'  # noqa: E731
+    cols = (170, 395, 620, 845, 1030)  # box x positions; widths 200, 200, 200, 160, 140
+    # --- offline ---
+    out.append(head(22, "OFFLINE — once per upload"))
     out += [
-        _box(10, 40, 150, 56, "PDF", ["max 60 pages"]),
-        _box(10, 170, 150, 56, "HTML / URL", ["page screenshot"]),
-        _box(210, 10, 190, 56, "PixelRAG render", ["200 DPI, 1 JPEG per page"]),
-        _box(210, 80, 190, 56, "pdftotext", ["text layer, per page"]),
-        _box(210, 170, 190, 56, "pixelshot", ["screenshot tiles + page text"]),
-        _box(450, 10, 190, 56, "Page images", ["one per page"]),
-        _box(450, 110, 190, 66, "Chunks", ["800 chars, 100 overlap", "each with its page number"]),
-        _box(690, 10, 200, 56, "Image index (FAISS)", ["multimodal page embedding"]),
-        _box(690, 110, 200, 66, "Text index (FAISS)", ["text embedding per chunk", "hit → page"]),
-        _arrow([(160, 60), (208, 40)], m), _arrow([(160, 76), (208, 106)], m),
-        _arrow([(160, 198), (208, 198)], m),
-        _arrow([(400, 38), (448, 38)], m), _arrow([(400, 108), (448, 136)], m),
-        _arrow([(400, 186), (448, 46)], m), _arrow([(400, 206), (448, 160)], m),
-        _arrow([(640, 38), (688, 38)], m), _arrow([(640, 143), (688, 143)], m),
+        _box(10, 52, 130, 108, "Upload", ["PDF · HTML · URL"]),
+        _box(cols[0], 40, 200, 56, "Extract text", ["pdftotext (PDF)", "pixelshot page text (HTML/URL)"]),
+        _box(cols[1], 40, 200, 56, "Chunks", ["800 characters, 100 overlap", "each with its page number"]),
+        _box(cols[2], 40, 200, 56, "Text embedding", [temb]),
+        _box(cols[3], 40, 160, 56, "TEXT INDEX", ["FAISS, per case"], stroke=COLORS["text"], fill=TINT["text"]),
+        _box(cols[0], 116, 200, 56, "Render pages", ["PixelRAG, 200 DPI (PDF)", "pixelshot tiles (HTML/URL)"]),
+        _box(cols[1], 116, 200, 56, "Page images", ["one JPEG per page"]),
+        _box(cols[2], 116, 200, 56, "Image embedding", [iemb]),
+        _box(cols[3], 116, 160, 56, "IMAGE INDEX", ["FAISS, per case"], stroke=COLORS["image"], fill=TINT["image"]),
+        _arrow([(140, 90), (168, 68)], m), _arrow([(140, 122), (168, 144)], m),
     ]
-    note = ("Stored per page: file, page number, image, text.", "The vectors themselves carry no page number;",
-            "printed page numbers are read from the header and footer text.")
-    out.append('<rect x="450" y="226" width="440" height="56" rx="6" fill="#ffffff" stroke="#c9ced8" '
-               'stroke-dasharray="4 3"/>' + "".join(
-                   f'<text x="670" y="{243 + 14 * i}" text-anchor="middle" font-size="11" fill="{MUTED}">{_esc(t)}</text>'
-                   for i, t in enumerate(note)))
+    for y in (68, 144):
+        out += [_arrow([(cols[i] + 200, y), (cols[i + 1] - 2, y)], m) for i in range(3)]
+    out.append(f'<text x="{cols[0]}" y="194" font-size="10.5" fill="{MUTED}">Stored per page: file · page number · '
+               f'image · text · printed page numbers (read from the header and footer). The vectors carry no page '
+               f'number.</text>')
+    out.append(f'<line x1="10" x2="1170" y1="210" y2="210" stroke="#c9ced8" stroke-dasharray="6 4"/>')
+    # --- online ---
+    out.append(head(236, "ONLINE — every question: text, image, or text + image"))
+    lanes = [
+        ("text", ("Text RAG", ["image → caption by", gen, f"text (+ caption) → {temb}"]),
+         [("TEXT INDEX", "text")], ["on page text"]),
+        ("image", ("Image RAG", ["text and/or image →", iemb]), [("IMAGE INDEX", "image")], ["on page images"]),
+        ("mix", ("Mixed RAG", ["both encodings:", "text side + image side"]),
+         [("TEXT INDEX", "text"), ("IMAGE INDEX", "image")], ["on page images + text"]),
+    ]
+    for li, (method, (name, encode), indexes, evidence) in enumerate(lanes):
+        y = 254 + li * 92
+        mid = y + 36
+        out.append(_box(cols[0], y, 200, 72, name, encode, stroke=COLORS[method]))
+        w, h = 200 / len(indexes), 72 if len(indexes) == 1 else 48  # two halves leave room for the fusion line
+        for i, (label, kind) in enumerate(indexes):
+            out.append(_box(cols[1] + i * w, y, w - (4 if i == 0 and len(indexes) > 1 else 0), h, label,
+                            ["top 10 pages"] if len(indexes) == 1 else [], stroke=COLORS[kind], fill=TINT[kind]))
+        if len(indexes) > 1:
+            out.append(f'<text x="{cols[1] + 100}" y="{y + 66}" text-anchor="middle" font-size="10.5" '
+                       f'fill="{MUTED}">fused by RRF (k=60) → top 10</text>')
+        out += [
+            _box(cols[2], y, 200, 72, "+ pages named in the question", ["(PDF page or printed number)",
+                                                                        "join the candidates"], stroke=COLORS[method]),
+            _box(cols[3], y, 160, 72, "rerank", [*evidence, gen], stroke=COLORS[method]),
+            _box(cols[4], y, 140, 72, "answer", ["from the top 3 pages", gen], stroke=COLORS[method]),
+            _arrow([(140, 424), (155, 424), (155, mid), (cols[0] - 2, mid)], m),
+        ]
+        out += [_arrow([(cols[i] + (160 if i == 3 else 200), mid), (cols[i + 1] - 2, mid)], m) for i in range(4)]
+    out.append(_box(10, 394, 130, 60, "Question", ["text · image ·", "text + image"]))
+    out.append(f'<text x="590" y="548" text-anchor="middle" font-size="11" fill="{MUTED}">Each method searches only '
+               f'its own index whatever the input type; its reranker and generator see only its own evidence.</text>'
+               f'<text x="590" y="566" text-anchor="middle" font-size="11" fill="{MUTED}">Mixed RAG: a page with no '
+               f'text layer keeps its image rank for the missing text term. Same models, prompts and k for all '
+               f'three.</text>')
     out.append("</svg>")
     return "".join(out)
 
@@ -374,5 +380,5 @@ if __name__ == "__main__":  # python -m eval.figures -> docs/figures/*.svg for t
     from rag_api.models import model_specs
     out_dir = Path(__file__).resolve().parent.parent / "docs" / "figures"
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, svg in (("system", system_svg()), ("methods", methods_svg(model_specs())), ("ingest", ingest_svg())):
+    for name, svg in (("system", system_svg(model_specs())), ("pipeline", pipeline_svg(model_specs()))):
         (out_dir / f"{name}.svg").write_text(svg + "\n")

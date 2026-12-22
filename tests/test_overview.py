@@ -48,7 +48,7 @@ def test_sections_in_order():
 def test_no_results_yet():
     html = build_overview(None, None, model_specs({}), {})
     assert "No evaluation results yet" in html
-    for title in ("System architecture", "How the three methods differ", "Ingest pipeline"):
+    for title in ("System architecture", "Retrieval pipeline: offline indexing and online questions"):
         assert f"<title>{title}</title>" in html
     assert "Qwen4-35B-A3B" in html and "H100 with vLLM" in html and "How to use this page" in html
 

@@ -122,9 +122,9 @@ services:
 
 ## 3. Pipelines
 
-### 3.1 Ingest (once per upload, shared by all three methods)
+![Retrieval pipeline: offline, an upload becomes a text index and an image index; online, each method searches its own index for every question, then adds pages named in the question, reranks and answers](docs/figures/pipeline.svg)
 
-![Ingest pipeline: PDF and HTML/URL to page images and page text, then chunks, then the two per-case indices](docs/figures/ingest.svg)
+### 3.1 Ingest (once per upload, shared by all three methods)
 
 - PDF: one page = one retrieval unit (PixelRAG does not split PDF pages), matching MMLongBench `evidence_pages`.
 - PDF text comes from poppler `pdftotext` (PixelRAG does not extract PDF text; poppler is already its dependency).
@@ -133,7 +133,15 @@ services:
 
 ### 3.2 Query (each turn × each method)
 
-![How the three methods differ at each step, and which model does it](docs/figures/methods.svg)
+Each method searches only its own index, whatever the input type:
+
+| | text input | image input | text + image input |
+|---|---|---|---|
+| **Text RAG** (text index) | question → text embedding | caption of the image (generator) → text embedding; the image never reaches the text index | question + caption → text embedding |
+| **Image RAG** (image index) | question → multimodal embedding, compared with page images | image → multimodal embedding | question and image → one multimodal embedding |
+| **Mixed RAG** (both indexes) | both of the above, fused by RRF | caption for the text side, image for the image side, fused | both of the above, fused by RRF |
+
+Step by step:
 
 | Step | text | image | mix |
 |---|---|---|---|
@@ -259,7 +267,7 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ### 6.4 Report
 
-`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 5–7 and inline SVG figures; Figures 1–3 are the three diagrams; 3.3 adds trade-offs of Hit@1 against tokens and time, Hit@1 per stage, Hit@k curves, tokens per correct answer, stacked step times, a per-document heat map, gold-rank distribution and the paired image effect); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
+`data/eval/report.html` (English) and `data/eval/report.zh-TW.html` (Traditional Chinese), in academic format and marked as a personal experiment that is not peer-reviewed: structured abstract; 1 Introduction; 2 Methods (system, dataset, design, measures, experimental settings including models and access, reproducibility); 3 Results (Tables 6–8 and inline SVG figures; Figures 1–2 are the system and pipeline diagrams and Table 2 the input × method table; 3.3 adds trade-offs of Hit@1 against tokens and time, Hit@1 per stage, Hit@k curves, tokens per correct answer, stacked step times, a per-document heat map, gold-rank distribution and the paired image effect); 4 Discussion; 5 Limitations; 6 Conclusion; How to cite; numbered references verified online; Appendix A with per-question outcomes. It is also shown inside the app under "Report".
 
 ---
 

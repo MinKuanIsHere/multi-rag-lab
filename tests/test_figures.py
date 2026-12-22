@@ -12,27 +12,27 @@ def _parse(svg):
     return svg
 
 
-def test_system_svg():
-    svg = _parse(figures.system_svg())
-    for word in ("LiteLLM", "SQLite", "FAISS", "MCP", "H100 with vLLM", "OpenRouter API"):
-        assert word in svg, word
-
-
-def test_methods_svg_names_models():
+def test_system_svg_names_tools_and_models():
     specs = model_specs({})
-    svg = _parse(figures.methods_svg(specs))
-    for word in ("Text RAG", "Image RAG", "Mixed RAG", "RRF", *(s.display for s in specs)):
+    svg = _parse(figures.system_svg(specs))
+    for word in ("LiteLLM", "SQLite", "FAISS", "PixelRAG", "pdftotext", "pixelshot", "H100 with vLLM",
+                 "OpenRouter API", *(s.display for s in specs)):
+        assert word in svg, word
+    assert "MCP" not in svg and "Hermes" not in svg
+
+
+def test_pipeline_svg_offline_and_online():
+    specs = model_specs({})
+    svg = _parse(figures.pipeline_svg(specs))
+    for word in ("OFFLINE", "ONLINE", "TEXT INDEX", "IMAGE INDEX", "Text RAG", "Image RAG", "Mixed RAG", "RRF",
+                 "rerank", "pages named in the question", "200 DPI", "pdftotext",
+                 *(s.display for s in specs if s.alias != "judge")):
         assert word in svg, word
 
 
-def test_methods_svg_follows_models():
-    svg = figures.methods_svg(model_specs({"GEN_MODEL": "openai/other-gen"}))
+def test_pipeline_svg_follows_models():
+    svg = figures.pipeline_svg(model_specs({"GEN_MODEL": "openai/other-gen"}))
     assert "other-gen" in svg and "Qwen4" not in svg
-
-
-def test_methods_svg_has_rerank():
-    svg = figures.methods_svg(model_specs({}))
-    assert "rerank" in svg.lower() and "page reference" in svg.lower()
 
 
 def test_scatter_panels():
@@ -60,8 +60,3 @@ def test_heatmap():
     svg = _parse(figures.heatmap(["a.pdf", "b.pdf"], ["Text RAG", "Image RAG"], [[0.5, 1.0], [None, 0.0]]))
     assert svg.count('class="cell"') == 4 and "0.50" in svg and "n/a" in svg
 
-
-def test_ingest_svg():
-    svg = _parse(figures.ingest_svg())
-    for word in ("pdftotext", "200 DPI", "page number"):
-        assert word in svg, word
