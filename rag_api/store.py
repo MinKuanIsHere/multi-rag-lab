@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
   name TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL,
   pages INTEGER, ingest_ms INTEGER, created_at REAL NOT NULL,
-  size_bytes INTEGER, status TEXT NOT NULL DEFAULT 'ingesting', progress TEXT, error TEXT);
+  size_bytes INTEGER, status TEXT NOT NULL DEFAULT 'ingesting', progress TEXT, error TEXT, ingest_steps TEXT);
 CREATE TABLE IF NOT EXISTS pages (
   id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -58,6 +58,9 @@ class Store:
     def _migrate(self) -> None:
         """Bring a v0.1 database up to date without losing its cases."""
         cols = {r["name"] for r in self._db.execute("PRAGMA table_info(files)")}
+        if "ingest_steps" not in cols:  # v0.4: offline time, tokens and calls per ingest step (JSON)
+            with self._db:
+                self._db.execute("ALTER TABLE files ADD COLUMN ingest_steps TEXT")
         if "status" in cols:
             return
         with self._db:
@@ -99,9 +102,9 @@ class Store:
     def set_file_progress(self, file_id: int, progress: str) -> None:
         self._exec("UPDATE files SET progress=? WHERE id=?", (progress, file_id))
 
-    def set_file_ready(self, file_id: int, pages: int, ingest_ms: int) -> None:
-        self._exec("UPDATE files SET pages=?, ingest_ms=?, status='ready', progress=NULL WHERE id=?",
-                   (pages, ingest_ms, file_id))
+    def set_file_ready(self, file_id: int, pages: int, ingest_ms: int, steps: dict | None = None) -> None:
+        self._exec("UPDATE files SET pages=?, ingest_ms=?, status='ready', progress=NULL, ingest_steps=? WHERE id=?",
+                   (pages, ingest_ms, json.dumps(steps) if steps is not None else None, file_id))
 
     def set_file_failed(self, file_id: int, error: str) -> None:
         self._exec("UPDATE files SET status='failed', progress=NULL, error=? WHERE id=?", (error, file_id))

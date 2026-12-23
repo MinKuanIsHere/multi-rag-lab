@@ -19,6 +19,18 @@ def test_summarise_stages():
     assert s["ranked_page_nos"] == [5, 1, 3] and s["step_ms"] == {"rerank": 900}
 
 
+async def test_measure_ingest_records_steps_and_cleans_up(store, pdf_factory):
+    from eval.measure_ingest import measure
+    app = create_app(store=store, gateway=FakeGateway())
+    pdf = pdf_factory(["alpha", "bravo"])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        out = await measure(client, [pdf])
+    row = out[pdf.name]
+    assert row["pages"] == 2 and row["ms"] >= 0
+    assert {"render_ms", "text_ms", "text_index_ms", "image_index_ms", "image_index_tokens"} <= set(row["steps"])
+    assert store.list_cases() == []
+
+
 def test_image_page_pred():
     from eval.run_eval import image_page_pred
     assert image_page_pred("Page 3. This page shows three people") == "3"

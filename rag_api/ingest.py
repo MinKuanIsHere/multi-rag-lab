@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -73,14 +74,19 @@ def _discard(store: Store, case_id: int, file_id: int) -> None:
 
 
 def ingest_pdf(store: Store, case_id: int, file_id: int, pdf_path: Path,
-               on_progress: Callable[[str], None] | None = None) -> list[int]:
+               on_progress: Callable[[str], None] | None = None, steps: dict | None = None) -> list[int]:
+    """Render pages and extract their text. `steps` (optional) receives render_ms and text_ms."""
     progress = on_progress or (lambda _: None)
+    steps = {} if steps is None else steps
     check_pdf(pdf_path)
     out = _file_dir(case_id, file_id)
     out.mkdir(parents=True, exist_ok=True)
     try:
         progress("rendering")
+        t0 = time.perf_counter()
         tiles = _tiles(render_pdf(pdf_path, out, dpi=config.RENDER_DPI)[0])
+        t1 = time.perf_counter()
+        steps["render_ms"] = round((t1 - t0) * 1000)
         page_ids = []
         for page_no, image in enumerate(tiles, 1):
             progress(f"text {page_no}/{len(tiles)}")
@@ -88,6 +94,7 @@ def ingest_pdf(store: Store, case_id: int, file_id: int, pdf_path: Path,
             page_id = store.add_page(case_id, file_id, page_no, str(image), text)
             store.add_chunks(case_id, page_id, chunk_text(text))
             page_ids.append(page_id)
+        steps["text_ms"] = round((time.perf_counter() - t1) * 1000)
         return page_ids
     except Exception:
         _discard(store, case_id, file_id)

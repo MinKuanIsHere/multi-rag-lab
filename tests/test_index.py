@@ -27,6 +27,16 @@ async def test_case_isolation(store, monkeypatch):
     assert {page for page, _ in hits} <= set(b_pages)
 
 
+async def test_index_build_records_steps(store, monkeypatch):
+    monkeypatch.setattr(index, "image_data_url", lambda path: f"data:{path}")
+    case, _, _ = _case_with_pages(store, "A", ["apple", "pear"])
+    steps = {}
+    await index.build_case_index(store, FakeGateway(), case, steps=steps)
+    assert steps["text_index_calls"] == 1 and steps["image_index_calls"] == 1  # one batch each
+    assert steps["text_index_tokens"] == 2 and steps["image_index_tokens"] == 2  # the fake bills one token per item
+    assert steps["text_index_ms"] >= 0 and steps["image_index_ms"] >= 0
+
+
 async def test_text_search_dedupes_pages(store, monkeypatch):
     monkeypatch.setattr(index, "image_data_url", lambda path: f"data:{path}")
     case, file_id, (p1,) = _case_with_pages(store, "A", ["one"])

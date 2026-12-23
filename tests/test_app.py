@@ -216,16 +216,19 @@ async def test_upload_returns_202_then_ready(client, pdf_factory):
     assert resp.status_code == 202
     row = await _wait_file(client, case, resp.json()["file_id"])
     assert (row["status"], row["pages"], row["size_bytes"], row["progress"]) == ("ready", 2, len(pdf.read_bytes()), None)
+    steps = json.loads(row["ingest_steps"])  # offline cost per step, for the report
+    assert {"render_ms", "text_ms", "text_index_ms", "image_index_ms", "text_index_tokens", "image_index_tokens",
+            "text_index_calls", "image_index_calls"} <= set(steps)
 
 
 async def test_progress_is_reported(client, pdf_factory, monkeypatch):
     case = await _case(client)
     release, real = threading.Event(), app_module.ingest_pdf
 
-    def slow(store, case_id, file_id, path, on_progress=None):
+    def slow(store, case_id, file_id, path, on_progress=None, steps=None):
         on_progress("text 1/2")
         release.wait(5)
-        return real(store, case_id, file_id, path, on_progress=on_progress)
+        return real(store, case_id, file_id, path, on_progress=on_progress, steps=steps)
 
     monkeypatch.setattr(app_module, "ingest_pdf", slow)
     file_id = (await _post_pdf(client, case, pdf_factory(["alpha", "bravo"]))).json()["file_id"]

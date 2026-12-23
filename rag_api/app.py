@@ -67,9 +67,10 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
     # began earlier must not finish after (and overwrite) one that saw more pages.
     index_locks: dict[int, asyncio.Lock] = {}
 
-    async def rebuild_index(case_id: int, on_progress=None) -> None:
+    async def rebuild_index(case_id: int, on_progress=None, steps: dict | None = None) -> None:
         async with index_locks.setdefault(case_id, asyncio.Lock()):
-            await index.build_case_index(app.state.store, app.state.gateway, case_id, on_progress=on_progress)
+            await index.build_case_index(app.state.store, app.state.gateway, case_id, on_progress=on_progress,
+                                         steps=steps)
 
     for row in app.state.store.mark_interrupted_ingests():  # a restart killed any ingest that was running
         shutil.rmtree(_case_dir(row["case_id"]) / "files" / str(row["id"]), ignore_errors=True)
@@ -126,16 +127,17 @@ def create_app(store: Store | None = None, gateway=None) -> FastAPI:
         return {"ok": True}
 
     async def ingest_in_background(case_id: int, file_id: int, kind: str, source: str) -> None:
-        s, t0 = app.state.store, time.perf_counter()
+        s, t0, steps = app.state.store, time.perf_counter(), {}
         progress = lambda text: s.set_file_progress(file_id, text)  # noqa: E731
         try:
             if kind == "pdf":
-                await asyncio.to_thread(ingest_pdf, s, case_id, file_id, Path(source), on_progress=progress)
+                await asyncio.to_thread(ingest_pdf, s, case_id, file_id, Path(source), on_progress=progress,
+                                        steps=steps)
             else:
                 await asyncio.to_thread(ingest_url, s, case_id, file_id, source, on_progress=progress)
-            await rebuild_index(case_id, on_progress=progress)
+            await rebuild_index(case_id, on_progress=progress, steps=steps)
             pages = sum(1 for p in s.list_pages(case_id) if p["file_id"] == file_id)
-            s.set_file_ready(file_id, pages, round((time.perf_counter() - t0) * 1000))
+            s.set_file_ready(file_id, pages, round((time.perf_counter() - t0) * 1000), steps)
         except Exception as e:  # the file stays listed as failed until the user deletes it
             s.delete_pages_of_file(file_id)
             shutil.rmtree(_case_dir(case_id) / "files" / str(file_id), ignore_errors=True)

@@ -1,4 +1,5 @@
 """Per-case FAISS indices. Searches only ever open files under CASES_DIR/<case_id>/ — the isolation guarantee."""
+import time
 from pathlib import Path
 
 import faiss
@@ -29,12 +30,13 @@ def _write(case_id: int, name: str, vectors: np.ndarray, ids: list[int]) -> None
     np.save(path / f"{name}_ids.npy", np.asarray(ids, dtype=np.int64))
 
 
-async def build_case_index(store: Store, gw, case_id: int, on_progress=None) -> Usage:
+async def build_case_index(store: Store, gw, case_id: int, on_progress=None, steps: dict | None = None) -> Usage:
+    """Embed every chunk and page of the case. `steps` (optional) receives time, tokens and calls per index."""
     usage = Usage()
     chunks = store.list_chunks(case_id)
     pages = store.list_pages(case_id)
     total, done = len(chunks) + len(pages), 0
-    text_vecs = []
+    text_vecs, t0 = [], time.perf_counter()
     for i in range(0, len(chunks), EMBED_BATCH):
         if on_progress:
             on_progress(f"indexing {done}/{total}")
@@ -45,6 +47,7 @@ async def build_case_index(store: Store, gw, case_id: int, on_progress=None) -> 
         usage += u
     # Text index rows are keyed by the chunk's page, so search never needs the store.
     _write(case_id, "text", np.vstack(text_vecs) if text_vecs else np.zeros((0, 1)), [c["page_id"] for c in chunks])
+    text_usage, t1 = usage, time.perf_counter()
 
     image_vecs = []
     for i in range(0, len(pages), EMBED_BATCH):
@@ -57,6 +60,11 @@ async def build_case_index(store: Store, gw, case_id: int, on_progress=None) -> 
         image_vecs.append(vecs)
         usage += u
     _write(case_id, "image", np.vstack(image_vecs) if image_vecs else np.zeros((0, 1)), [p["id"] for p in pages])
+    if steps is not None:
+        image_usage = Usage(usage.tokens_in - text_usage.tokens_in, 0, usage.calls - text_usage.calls)
+        steps.update(text_index_ms=round((t1 - t0) * 1000), image_index_ms=round((time.perf_counter() - t1) * 1000),
+                     text_index_tokens=text_usage.tokens_in, image_index_tokens=image_usage.tokens_in,
+                     text_index_calls=text_usage.calls, image_index_calls=image_usage.calls)
     return usage
 
 

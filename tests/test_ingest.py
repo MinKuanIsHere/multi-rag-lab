@@ -21,6 +21,15 @@ def test_pdf_pages_and_text_align(store, pdf_factory):
         Image.open(p["image_path"]).verify()
 
 
+def test_ingest_records_render_and_text_time(store, pdf_factory):
+    case = store.create_case("c")
+    pdf = pdf_factory(["alpha", "bravo"])
+    file_id = store.add_file(case, pdf.name, "pdf", "upload")
+    steps = {}
+    ingest_pdf(store, case, file_id, pdf, steps=steps)
+    assert steps["render_ms"] > 0 and steps["text_ms"] >= 0
+
+
 def test_chunks_belong_to_their_page(store, pdf_factory):
     long_text = " ".join(f"word{i}" for i in range(400))
     case, _, page_ids = _ingest(store, pdf_factory(["", long_text]))
