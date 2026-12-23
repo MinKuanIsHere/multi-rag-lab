@@ -168,9 +168,9 @@ T = {
                        "text RAG does not run on a document without a text layer.",
         "calls_caption": "What the model calls are (per question; chat and embedding calls through LiteLLM).",
         "calls_head": ["method", "text question", "with a query image", "calls"],
-        "calls_rows": [["text", "3", "4", "caption (image only) · text embedding · rerank · answer"],
-                       ["image", "3", "3", "multimodal embedding · rerank · answer"],
-                       ["mix", "4", "5", "caption (image only) · text embedding · multimodal embedding · rerank · "
+        "calls_rows": [["Text RAG", "3", "4", "caption (image only) · text embedding · rerank · answer"],
+                       ["Image RAG", "3", "3", "multimodal embedding · rerank · answer"],
+                       ["Mixed RAG", "4", "5", "caption (image only) · text embedding · multimodal embedding · rerank · "
                                         "answer (one call fewer when the document has no text layer)"]],
         "fig_time": "Time per question by input type (all rounds, runs only): each dot is a question, the star the "
                     "median.",
@@ -226,7 +226,13 @@ T = {
                       "number to the candidates. Gold page after rerank: {ranks}.",
         "pdf_page": "PDF page {p}", "rank": "rank {r}", "no_rank": "not in top 5", "sep": ", ",
         "h_concl": "6 Conclusion",
-        "concl": "In this small personal experiment ({date}): {conclusion}{rrf}",
+        "concl": "Personal experiment, run on {date}. {conclusion}{rrf}",
+        "types": {"text": "text", "image": "image", "text+image": "text+image"},
+        "best_item": "{x} — {w} ({score})", "item_sep": "; ", "space": " ", "tie_sep": ", ",
+        "costacc_item": "{m}: {x} tokens for Hit@1 {h} and answer score {a}",
+        "method": "method", "input": "input", "tokens_in": "tokens in", "tokens_out": "tokens out",
+        "calls": "model calls", "settings_rows": SETTINGS,
+        "roles": {},
         "h_cite": "How to cite", "h_refs": "References", "h_app": "Appendix A. Per-question outcomes",
         "app_note": "Round 1. Bold = a gold page. Rank = position of the first gold page in the top 5.",
         "image_only": "(image only)", "doc": "Document", "pages": "Pages", "format": "Format", "size": "Size",
@@ -252,7 +258,7 @@ T = {
         "rrf_clause": "單純的 RRF 融合在部分輸入類型上落後於最佳的單一方法；第 4 節說明原因是沒有文字層的頁面。",
         "and": " 與 ",
         "keywords": "<b>關鍵字：</b>檢索增強生成；多模態檢索；文件截圖；reciprocal rank fusion；評測",
-        "best": "各輸入類型 Hit@1 最佳者：{items}。每題端到端時間中位數：{times}。",
+        "best": "各輸入類型 Hit@1 最佳者為{items}。每題端到端時間中位數：{times}。",
         "h_intro": "1 Introduction（簡介）",
         "intro": "使用者上傳 PDF 並提問時，RAG 系統必須先找到正確的頁面才能回答。文字 RAG 對抽出的文字做 embedding，成本低，但看不到圖表，也看不到沒有文字層的頁面。圖片 RAG 以多模態模型對頁面截圖做 embedding {pixelrag}；混合 RAG 融合兩者的排名 {rrf}。本個人實驗想回答：哪種方法適合哪類問題、代價為何（Table 1）。",
         "rq_caption": "研究問題。",
@@ -299,13 +305,13 @@ T = {
         "eff_caption": "各方法的效率：所有輪次的中位數，只計算方法實際有執行的題目（n）；文字 RAG 在沒有文字層的文件上不會執行。",
         "calls_caption": "模型呼叫的組成（每題；經 LiteLLM 的 chat 與 embedding 呼叫）。",
         "calls_head": ["方法", "文字題", "附查詢圖片", "呼叫內容"],
-        "calls_rows": [["text", "3", "4", "caption（有圖時）· 文字 embedding · rerank · 回答"],
-                       ["image", "3", "3", "多模態 embedding · rerank · 回答"],
-                       ["mix", "4", "5", "caption（有圖時）· 文字 embedding · 多模態 embedding · rerank · 回答（文件沒有文字層時少一次）"]],
+        "calls_rows": [["Text RAG", "3", "4", "caption（有圖時）· 文字 embedding · rerank · 回答"],
+                       ["Image RAG", "3", "3", "多模態 embedding · rerank · 回答"],
+                       ["Mixed RAG", "4", "5", "caption（有圖時）· 文字 embedding · 多模態 embedding · rerank · 回答（文件沒有文字層時少一次）"]],
         "fig_time": "各輸入類型的每題時間（所有輪次，只計有執行的題目）：每個點是一題，星號為中位數。",
         "fig_tin": "各輸入類型的每題輸入 token（所有輪次，只計有執行的題目）。",
         "h_disc": "4 Discussion（討論）",
-        "disc_types": "依輸入類型，Hit@1 最佳者為：{items}。",
+        "disc_types": "依輸入類型，Hit@1 最佳者為{items}。",
         "disc_rrf": "混合 RAG 沒有結合兩份排名的優點。在 {doc} 中，{total} 頁裡有 {n} 頁沒有文字層。這些頁面不會出現在文字排名中，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數 1/(k+r)，而兩份排名都有的頁面得到兩項，排名就超過它。在文字＋圖片題上，混合 RAG 的 Hit@1 為 {mix}，圖片 RAG 為 {image}。下一步可嘗試以分數融合，或讓某份排名缺少的頁面以中性排名參與計算。",
         "disc_cost": "文字 RAG 每題用的輸入 token 最少（{t_tok}）；圖片與混合 RAG 會把頁面圖片送給 reranker 與生成模型（{i_tok} 與 {m_tok}）。每題時間差不多（{times}），因為三種方法的時間主要都花在 rerank 與生成答案。",
         "h_limits": "5 Limitations（限制）",
@@ -328,7 +334,24 @@ T = {
         "disc_pages": "第 {id} 題提到「Page {n}」，但證據在 {pages}：印刷頁碼與 PDF 頁序不同（例如跨頁排版）。向量不含頁碼，只有頁碼感知規則能用上它：它會把該 PDF 頁與印有該頁碼的頁面都加入候選。rerank 後正確頁排名：{ranks}。",
         "pdf_page": "PDF 第 {p} 頁", "rank": "第 {r} 名", "no_rank": "不在前 5 名", "sep": "、",
         "h_concl": "6 Conclusion（結論）",
-        "concl": "在這個小型個人實驗中（{date}）：{conclusion}{rrf}",
+        "concl": "本個人實驗執行於 {date}。{conclusion}{rrf}",
+        "types": {"text": "文字題", "image": "圖片題", "text+image": "文字＋圖片題"},
+        "best_item": "「{x}」{w}（{score}）", "item_sep": "；", "space": "", "tie_sep": "，",
+        "costacc_item": "{m}：每題 {x} token，Hit@1 {h}、答案分數 {a}",
+        "method": "方法", "input": "輸入類型", "tokens_in": "輸入 token", "tokens_out": "輸出 token",
+        "calls": "模型呼叫", "settings_rows": [
+            ("每種方法檢索的頁數（用於 Hit@k / MRR）", "5"), ("送給生成模型的頁數（k）", "3"),
+            ("文字 chunk 大小 / 重疊", "800 / 100 字元"), ("PDF 渲染解析度", "200 DPI，每頁一張 JPEG"),
+            ("生成 temperature", "0（關閉 thinking）"), ("RRF 常數 k", "60"),
+            ("混合 RAG 每份排名的候選數", "20 頁"), ("輪數", "3（準確度取第 1 輪，延遲取所有輪次中位數）"),
+            ("Rerank", "每種方法 10 個候選，以生成模型做一次 listwise 呼叫；頁面圖片 768 px"),
+            ("沒有文字層（融合用）", "頁面文字少於 50 字元"),
+            ("每份 PDF 頁數上限", "60"), ("向量索引", "FAISS IndexFlatIP，L2 正規化後的 cosine"),
+            ("執行評測的機器", "WSL2，16 CPU 核心，7.6 GB RAM，無 GPU"),
+        ],
+        "roles": {"answers, rerank and image captions (all three methods)": "回答、rerank 與圖片 caption（三種方法共用）",
+                  "judge (answer extraction)": "評分（抽出答案）", "text embedding": "文字 embedding",
+                  "image and text+image embedding": "圖片與文字＋圖片 embedding"},
         "h_cite": "How to cite（引用方式）", "h_refs": "References（參考文獻）",
         "h_app": "Appendix A. 逐題結果",
         "app_note": "第 1 輪。粗體 = 正確頁。Rank = 第一個正確頁在前 5 名中的位置。",
@@ -412,8 +435,8 @@ def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[st
     stage_names = [s for s in findings.STAGES if any(s in v for v in stages.values())]
     steps = findings.step_medians(results, gold)
     pairs = findings.paired(results, gold)
-    stage_table = d.table(t["stage_caption"], ["method", *(s.replace("_", " ") for s in stage_names)],
-                          [[m, *(_f(v.get(s)) if s in v else "—" for s in stage_names)] for m, v in stages.items()])
+    stage_table = d.table(t["stage_caption"], [t["method"], *(s.replace("_", " ") for s in stage_names)],
+                          [[METHOD_NAMES[m], *(_f(v.get(s)) if s in v else "—" for s in stage_names)] for m, v in stages.items()])
     rerank = findings.rerank_effect(results, gold)
     desc = t["desc_stage"].format(rerank=_arrows(rerank, t["sep"]))
     if "retrieve_plain" in stages.get("mix", {}):
@@ -436,7 +459,7 @@ def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[st
         sub = findings.page_ref_questions(results, gold)
         steps_text = t["sep"].join(f"{METHOD_NAMES[m]} " + " → ".join(f"{v[s]:.2f}" for s in ("retrieve", "page_ref", "rerank"))
                                    + f" (n={sub['n'][m]})" for m, v in sub["by_stage"].items())
-        paragraphs.append(t[key].format(q=questions, items=_arrows(page_ref, t["sep"])) + " " +
+        paragraphs.append(t[key].format(q=questions, items=_arrows(page_ref, t["sep"])) + t["space"] +
                           t["disc_pageref_sub"].format(gold_in=sub["gold_in_refs"], q=sub["questions"], items=steps_text))
     rerank = findings.rerank_effect(results, gold)
     if rerank:
@@ -470,13 +493,14 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
     def best(x: str) -> str:
         top = max(acc[(m, x)]["hit"][0] for m in METHODS if (m, x) in acc)
         winners = [METHOD_NAMES[m] for m in METHODS if (m, x) in acc and acc[(m, x)]["hit"][0] == top]
-        return f"{x} — {' / '.join(winners)} ({top:.2f}{', ' + t['tie'] if len(winners) > 1 else ''})"
+        return t["best_item"].format(x=t["types"][x], w=" / ".join(winners),
+                                     score=f"{top:.2f}{t['tie_sep'] + t['tie'] if len(winners) > 1 else ''}")
 
     # cost statistics count only questions a method ran: one that stopped at once spent nothing (findings._runs)
     per_method = {m: [r for r in results if r["method"] == m and not r.get("error")] for m in METHODS}
     med = lambda m, key: median(r[key] for r in per_method[m]) if per_method[m] else 0  # noqa: E731
-    best_items = "; ".join(best(x) for x in types)
-    times = ", ".join(f"{METHOD_NAMES[m]} {_s(med(m, 'total_ms'))}" for m in METHODS if per_method[m])
+    best_items = t["item_sep"].join(best(x) for x in types)
+    times = t["sep"].join(f"{METHOD_NAMES[m]} {_s(med(m, 'total_ms'))}" for m in METHODS if per_method[m])
     docs = list(dict.fromkeys(g["doc_id"] for g in gold.values()))
 
     # --- tables and figures ----------------------------------------------------------------------
@@ -484,7 +508,7 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
     input_table = d.table(t["input_caption"], t["input_head"], t["input_rows"])
     # tables and figures are numbered in creation order, so build them in document order
     models_table = d.table(d.fill(t["models_caption"]), [t["model"], t["role"], t["access"]],
-                           [[html.escape(s.display), s.role, s.access] for s in models])
+                           [[html.escape(s.display), t["roles"].get(s.role, s.role), s.access] for s in models])
     doc_info = doc_info or {}
     data_rows = []
     for doc in docs:
@@ -492,21 +516,23 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
         n_less, total = textless.get(doc, (None, None))
         info = doc_info.get(doc, {})
         data_rows.append([html.escape(doc), info.get("kind", "—").upper(),
-                          f"{info['size_bytes'] / 2**20:.1f} MB" if info.get("size_bytes") else "—", str(total or "—"),
+                          f"{info['size_bytes'] / 2**20:.1f}&nbsp;MB" if info.get("size_bytes") else "—", str(total or "—"),
                           "—" if n_less is None else f"{n_less} / {total} ({n_less / total:.0%})",
                           " / ".join(map(str, counts)), _s(ingest_ms[doc]) if doc in ingest_ms else "—"])
     data_table = d.table(t["data_caption"], [t["doc"], t["format"], t["size"], t["pages"], t["textless"],
                                              t["questions"], t["ingest"]], data_rows)
-    settings_table = d.table(t["settings_caption"], [t["setting"], t["value"]], [list(r) for r in SETTINGS])
-    acc_table = d.table(t["acc_caption"], ["method", "input", "Hit@1", "Hit@3", "Hit@5", "MRR", t["answer_score"], "n"],
-                        [[m, x, *(_f(h) for h in a["hit"]), _f(a["mrr"]), _f(a["score"]), str(a["n"])]
+    settings_table = d.table(t["settings_caption"], [t["setting"], t["value"]], [list(r) for r in t["settings_rows"]])
+    acc_table = d.table(t["acc_caption"], [t["method"], t["input"], "Hit@1", "Hit@3", "Hit@5", "MRR", t["answer_score"],
+                                           "n"],
+                        [[METHOD_NAMES[m], t["types"][x], *(_f(h) for h in a["hit"]), _f(a["mrr"]), _f(a["score"]),
+                          str(a["n"])]
                          for (m, x), a in acc.items()])
     steps = [s for s in STEP_ORDER if any(s in r["step_ms"] for r in results)]
     step_med = {m: {s: (median(r["step_ms"][s] for r in per_method[m] if s in r["step_ms"])
                         if any(s in r["step_ms"] for r in per_method[m]) else None) for s in steps} for m in METHODS}
-    eff_table = d.table(t["eff_caption"], ["method", *steps, t["total"], "tokens in", "tokens out",
-                                           "Model calls", t["runs"]],
-                        [[m, *(_s(step_med[m][s]) if step_med[m][s] is not None else "—" for s in steps),
+    eff_table = d.table(t["eff_caption"], [t["method"], *steps, t["total"], t["tokens_in"], t["tokens_out"],
+                                           t["calls"], t["runs"]],
+                        [[METHOD_NAMES[m], *(_s(step_med[m][s]) if step_med[m][s] is not None else "—" for s in steps),
                           _s(med(m, "total_ms")), f"{med(m, 'tokens_in'):.0f}", f"{med(m, 'tokens_out'):.0f}",
                           f"{med(m, 'llm_calls'):.0f}", str(len(per_method[m]))] for m in METHODS if per_method[m]])
     calls_table = d.table(t["calls_caption"], t["calls_head"], t["calls_rows"])
@@ -579,8 +605,8 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
         q1, q3 = (quantiles(vals, n=4)[::2] if len(vals) > 1 else (vals[0], vals[0]))
         costacc_points[m] = (median(vals), q1, q3, hit_all.get(m, 0.0), answer_all.get(m, 0.0))
     fig_costacc = d.figure(t["fig_costacc"], figures.cost_accuracy(costacc_points, x_label="input tokens")) + desc(
-        t["desc_costacc"].format(items="; ".join(
-            f"{METHOD_NAMES[m]}: {x:,.0f} tokens for Hit@1 {h:.2f} and {t['answer_score'].lower()} {a:.2f}"
+        t["desc_costacc"].format(items=t["item_sep"].join(
+            t["costacc_item"].format(m=METHOD_NAMES[m], x=f"{x:,.0f}", h=f"{h:.2f}", a=f"{a:.2f}")
             for m, (x, _, _, h, a) in costacc_points.items())))
 
     # Appendix B: supplementary figures
@@ -618,9 +644,9 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
             pages = " ".join(f"<b>p.{p}</b>" if p in g["gold_pages"] else f"p.{p}" for p in r["ranked_page_nos"][:5])
             score = "" if r.get("score") is None else f" · score {r['score']:.2f}"
             cells.append(f"{pages}<br><small>rank {rank or '—'}{score}</small>")
-        app_rows.append([gid, g["input_type"], html.escape(g.get("question") or t["image_only"]),
+        app_rows.append([gid, t["types"][g["input_type"]], html.escape(g.get("question") or t["image_only"]),
                          " ".join(f"p.{p}" for p in g["gold_pages"]), *cells])
-    app_table = d.table(t["app_note"], ["id", "input", t["question"], t["gold"], *METHODS], app_rows)
+    app_table = d.table(t["app_note"], ["id", t["input"], t["question"], t["gold"], *METHODS], app_rows)
 
     # --- conclusions and the RRF finding, chosen from the data -------------------------------------
     overall = {m: mean(hit_at_k(r["ranked_page_nos"], gold[r["id"]]["gold_pages"], 1)
@@ -687,7 +713,7 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h3>{t['h_eff']}</h3>{fig_offon}{fig_calls}{eff_table}{calls_table}
 <h3>{t['h_stage']}</h3>{stage_section}{fig_costacc}
 <h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p>{stage_paragraphs}<p>{cost_text}</p><p>{examples_text}</p>{pages_text}
-<h2>{t['h_limits']}</h2><p>{t['limits'].format(per_type=per_type, d=len(docs))}{' ' + t['limits_v4'] if stage_section else ''}</p>
+<h2>{t['h_limits']}</h2><p>{t['limits'].format(per_type=per_type, d=len(docs))}{t['space'] + t['limits_v4'] if stage_section else ''}</p>
 <h2>{t['h_concl']}</h2><p>{t['concl'].format(date=html.escape(run_date), conclusion=conclusion, rrf=rrf_clause)}</p>
 <h2>{t['h_cite']}</h2><pre>{html.escape(BIBTEX)}</pre>
 <h2>{t['h_refs']}</h2><ol class="refs">{refs}</ol>

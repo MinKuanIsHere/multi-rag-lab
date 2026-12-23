@@ -115,7 +115,7 @@ def test_textless_pages_and_doc_info_from_the_store(tmp_path):
 def test_documents_table_merges_ingest():
     html = _v4_report()
     table = re.search(r"Documents, questions and ingest\..*?</table>", html, re.S).group(0)
-    for cell in ("Format", "Size", "Pages without a text layer", "Ingest", "PDF", "1.2 MB", "2 / 10 (20%)", "1.0s"):
+    for cell in ("Format", "Size", "Pages without a text layer", "Ingest", "PDF", "1.2&nbsp;MB", "2 / 10 (20%)", "1.0s"):
         assert cell in table, cell
     assert "Ingest time per document" not in html
 
@@ -123,8 +123,8 @@ def test_documents_table_merges_ingest():
 def test_efficiency_counts_runs_only():
     html = _v4_report(text_errors=True)
     table = re.search(r"Efficiency by method.*?</table>", html, re.S).group(0)
-    assert "Model calls" in table and "LLM calls" not in table
-    text_row = re.search(r"<tr><td>text</td>(.*?)</tr>", table).group(1)
+    assert "model calls" in table and "LLM calls" not in table
+    text_row = re.search(r"<tr><td>Text RAG</td>(.*?)</tr>", table).group(1)
     assert text_row.endswith("<td>4</td>")  # n: d1-q1..q3 in round 1 plus the round-2 copy; b.pdf did not run
     assert "What the model calls are" in html
 
@@ -181,7 +181,7 @@ def test_answer_score_counts_errors_as_zero():
             {**_row(1, "g02", "text", "text", []), "error": "no text found in this document"}]
     html = build_report(rows, gold, ingest_ms={}, run_date="2026-12-22", models=model_specs({}))
     # same rule as Hit@1: a question the method could not answer counts, with 0
-    assert re.search(r"<td>text</td><td>text</td><td>0\.50</td>.*?<td>0\.50</td><td>2</td>", html)
+    assert re.search(r"<td>Text RAG</td><td>text</td><td>0\.50</td>.*?<td>0\.50</td><td>2</td>", html)
 
 
 def test_v4_limitations_and_captions():
@@ -222,9 +222,9 @@ def test_rrf_finding_uses_data():
 
 def test_accuracy_rows_round_one():
     html = _report()
-    assert re.search(r"<td>text</td><td>text</td><td>1\.00</td>", html)
-    assert re.search(r"<td>image</td><td>text</td><td>0\.00</td>", html)
-    assert re.search(r"<td>image</td><td>image</td><td>1\.00</td>", html)
+    assert re.search(r"<td>Text RAG</td><td>text</td><td>1\.00</td>", html)
+    assert re.search(r"<td>Image RAG</td><td>text</td><td>0\.00</td>", html)
+    assert re.search(r"<td>Image RAG</td><td>image</td><td>1\.00</td>", html)
     assert "2.0s" in html  # text total latency = median(1000, 1000, 3000, 3000) over all rounds
 
 
@@ -248,7 +248,19 @@ def test_english_report_has_no_cjk():
 def test_zh_tw_report():
     zh = _report("zh-TW")
     assert 'lang="zh-Hant"' in zh and "個人實驗" in zh
-    assert re.search(r"<td>image</td><td>image</td><td>1\.00</td>", zh)
+    assert re.search(r"<td>Image RAG</td><td>圖片題</td><td>1\.00</td>", zh)
+
+
+def test_zh_tw_report_has_no_english_templates():
+    # every sentence template and table label has a zh-TW form; only names and units stay in English
+    zh = _v4_report("zh-TW")
+    text = _text(zh)
+    for english in ("tokens for Hit@1", "Pages retrieved per method", "judge (answer extraction)", "— Image RAG",
+                    "<th>method</th>", "<th>input</th>", "在這個小型個人實驗中"):
+        assert english not in zh and english not in text, english
+    for chinese in ("<th>方法</th>", "<th>輸入類型</th>", "每種方法檢索的頁數", "評分（抽出答案）", "本個人實驗執行於"):
+        assert chinese in zh, chinese
+    assert "並非獨立。 " not in text and "最佳者為：" not in text and "。 只看" not in text
 
 
 def test_bar_chart_svg():

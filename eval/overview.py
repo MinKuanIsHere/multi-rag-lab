@@ -101,7 +101,8 @@ def build_overview(results: list[dict] | None, gold: dict | None, models: list[M
             highlights.append(f"Rerank helped <b>{LABELS[m]}</b> most: Hit@1 {a:.2f} → {b:.2f}.")
     else:
         highlights = ["Results appear here after an evaluation run."]
-    highlights.append("Every step streams live with its time and token count; all model calls go through LiteLLM.")
+    highlights.append("Every step is shown with its time and token count, streamed live when run locally (the online demo replays "
+                      "recorded runs); all model calls go through LiteLLM.")
 
     model_rows = "".join(f"<tr><td>{_esc(s.display)}</td><td>{_esc(s.role)}</td><td>{_esc(s.access)}</td></tr>"
                          for s in models)

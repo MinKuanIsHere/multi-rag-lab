@@ -6,7 +6,7 @@ from dataclasses import dataclass
 ACCESS = {"llm": "H100 with vLLM", "img": "OpenRouter API"}
 DEFAULTS = {"GEN_MODEL": "openai/Qwen4-35B-A3B", "JUDGE_MODEL": "openai/gpt-oss-120b",
             "TEXT_EMBED_MODEL": "openai/bge-m3", "IMG_EMBED_MODEL": "openrouter/mongodb/voyage-multimodal-3.5"}
-_ROWS = [("gen", "GEN_MODEL", "generation (all three methods), image captions", "llm"),
+_ROWS = [("gen", "GEN_MODEL", "answers, rerank and image captions (all three methods)", "llm"),
          ("judge", "JUDGE_MODEL", "judge (answer extraction)", "llm"),
          ("text-embed", "TEXT_EMBED_MODEL", "text embedding", "llm"),
          ("img-embed", "IMG_EMBED_MODEL", "image and text+image embedding", "img")]
