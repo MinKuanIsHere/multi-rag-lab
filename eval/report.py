@@ -229,7 +229,7 @@ T = {
         "concl": "Personal experiment, run on {date}. {conclusion}{rrf}",
         "types": {"text": "text", "image": "image", "text+image": "text+image"},
         "best_item": "{x} — {w} ({score})", "item_sep": "; ", "space": " ", "tie_sep": ", ",
-        "costacc_item": "{m}: {x} tokens for Hit@1 {h} and answer score {a}",
+        "costacc_item": "{m}: {x} tokens for overall Hit@1 {h} (all {n} questions) and answer score {a}",
         "method": "method", "input": "input", "tokens_in": "tokens in", "tokens_out": "tokens out",
         "calls": "model calls", "settings_rows": SETTINGS,
         "roles": {},
@@ -337,7 +337,7 @@ T = {
         "concl": "本個人實驗執行於 {date}。{conclusion}{rrf}",
         "types": {"text": "文字題", "image": "圖片題", "text+image": "文字＋圖片題"},
         "best_item": "「{x}」{w}（{score}）", "item_sep": "；", "space": "", "tie_sep": "，",
-        "costacc_item": "{m}：每題 {x} token，Hit@1 {h}、答案分數 {a}",
+        "costacc_item": "{m}：每題 {x} token，整體 Hit@1 {h}（{n} 題）、答案分數 {a}",
         "method": "方法", "input": "輸入類型", "tokens_in": "輸入 token", "tokens_out": "輸出 token",
         "calls": "模型呼叫", "settings_rows": [
             ("每種方法檢索的頁數（用於 Hit@k / MRR）", "5"), ("送給生成模型的頁數（k）", "3"),
@@ -606,7 +606,8 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
         costacc_points[m] = (median(vals), q1, q3, hit_all.get(m, 0.0), answer_all.get(m, 0.0))
     fig_costacc = d.figure(t["fig_costacc"], figures.cost_accuracy(costacc_points, x_label="input tokens")) + desc(
         t["desc_costacc"].format(items=t["item_sep"].join(
-            t["costacc_item"].format(m=METHOD_NAMES[m], x=f"{x:,.0f}", h=f"{h:.2f}", a=f"{a:.2f}")
+            t["costacc_item"].format(m=METHOD_NAMES[m], x=f"{x:,.0f}", h=f"{h:.2f}", a=f"{a:.2f}",
+                                     n=sum(r["method"] == m for r in first))
             for m, (x, _, _, h, a) in costacc_points.items())))
 
     # Appendix B: supplementary figures

@@ -98,6 +98,14 @@ def _v4_report(lang="en", text_errors=False):
                         doc_info={"a.pdf": {"kind": "pdf", "size_bytes": 1_258_291}})
 
 
+def test_cost_accuracy_description_says_overall():
+    # the per-type table and the pooled Fig "accuracy vs cost" differ; the description must name its scope
+    from tests.test_findings import GOLD
+    n = len(GOLD)
+    assert re.search(rf"Text RAG: [\d,]+ tokens for overall Hit@1 [\d.]+ \(all {n} questions\)", _text(_v4_report()))
+    assert re.search(rf"Text RAG：每題 [\d,]+ token，整體 Hit@1 [\d.]+（{n} 題）", _text(_v4_report("zh-TW")))
+
+
 def test_textless_pages_and_doc_info_from_the_store(tmp_path):
     from eval.report import doc_info, textless_pages
     from rag_api.store import Store

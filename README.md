@@ -11,13 +11,13 @@ Upload a PDF, an HTML page or a URL, ask with text, an image or both, and watch 
 
 ## Highlights
 
-100 questions on 10 PDFs (4 text, 3 text + image, 3 image-only per document); Hit@1 after rerank; time and input tokens are medians per question over the questions each method could run (text RAG cannot run on a PDF without a text layer).
+100 questions on 10 PDFs (4 text, 3 text + image, 3 image-only per document); Hit@1 after rerank, per input type and over all 100 questions (Overall, the figure the report uses for its summary and Fig 8); time and input tokens are medians per question over the questions each method could run (text RAG cannot run on a PDF without a text layer).
 
-| Method | Text questions | Image-only questions | Text + image questions | Time | Input tokens |
-|---|---|---|---|---|---|
-| Text RAG | 0.28 | 0.20 | 0.23 | 7.2 s | **3,942** |
-| Image RAG | **1.00** | **0.97** | **1.00** | **6.9 s** | 9,870 |
-| Mixed RAG | 0.95 | **0.97** | 0.97 | 7.8 s | 10,696 |
+| Method | Text questions | Image-only questions | Text + image questions | Overall (100) | Time | Input tokens |
+|---|---|---|---|---|---|---|
+| Text RAG | 0.28 | 0.20 | 0.23 | 0.24 | 7.2 s | **3,942** |
+| Image RAG | **1.00** | **0.97** | **1.00** | **0.99** | **6.9 s** | 9,870 |
+| Mixed RAG | 0.95 | **0.97** | 0.97 | 0.96 | 7.8 s | 10,696 |
 
 - **Page images beat extracted text on real documents.** 5 of the 10 PDFs are slide decks with no text layer, so text RAG cannot see them at all; even on the other 5, text RAG reaches Hit@1 0.48 against 1.00 for image RAG.
 - **Rerank is the biggest single gain.** Letting the generator reorder 10 candidates lifts Hit@1 from 0.79 to 0.99 (image RAG), 0.74 to 0.96 (mixed) and 0.34 to 0.48 (text). The reranker needs the page images to tell candidates apart.
