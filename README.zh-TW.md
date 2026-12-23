@@ -112,5 +112,6 @@ Image RAG 方法沿用 PixelRAG 的做法，請一併引用：
 
 ## 資料來源與授權
 
+- 程式碼：**MIT**（[LICENSE](LICENSE)）。第三方部分沿用原授權：`eval/mmlb_score.py`（移植，Apache-2.0）與 `web/vendor/` 內的函式庫（marked：MIT；DOMPurify：MPL-2.0 或 Apache-2.0）。
 - 評測資料：**MMLongBench-Doc**（Ma et al., NeurIPS 2024 Datasets and Benchmarks），CC BY-NC 4.0，限研究用途。PDF 以腳本下載，不包含在本 repo；案例展示中的頁面縮圖為低解析度並標註來源。
 - 答案評分移植自 MMLongBench-Doc `eval/eval_score.py`（Apache-2.0）。頁面渲染使用 **PixelRAG**（StarTrail-org/PixelRAG，Apache-2.0）。

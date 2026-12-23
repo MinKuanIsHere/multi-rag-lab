@@ -107,5 +107,6 @@ The image RAG method follows PixelRAG; please cite it as well:
 
 ## Data and licences
 
+- Code: **MIT** ([LICENSE](LICENSE)). Third-party parts keep their own licences: `eval/mmlb_score.py` (ported, Apache-2.0) and the vendored `web/vendor/` scripts (marked: MIT; DOMPurify: MPL-2.0 or Apache-2.0).
 - Evaluation data: **MMLongBench-Doc** (Ma et al., NeurIPS 2024 Datasets and Benchmarks), CC BY-NC 4.0, research use only. The PDFs are downloaded by script and not included here; the case demo shows low-resolution page thumbnails with attribution.
 - Answer scoring is ported from MMLongBench-Doc `eval/eval_score.py` (Apache-2.0). Page rendering uses **PixelRAG** (StarTrail-org/PixelRAG, Apache-2.0).
