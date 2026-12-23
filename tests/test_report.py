@@ -138,7 +138,7 @@ def _in_order(text, captions):
 def test_main_figures_then_appendix_b():
     text = _text(_v4_report())
     _in_order(text, MAIN_CAPTIONS)
-    _in_order(text, ["Appendix A", *APPENDIX_B])
+    _in_order(text[text.find("Appendix A"):], APPENDIX_B)
     assert text.find("Where the gains come from") < text.find("4 Discussion") < text.find("Appendix B")
 
 

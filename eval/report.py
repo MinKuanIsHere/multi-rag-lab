@@ -142,7 +142,8 @@ T = {
         "desc_link": "When the gold page reached the generator, answer scores were {inside}; when it did not, "
                      "{outside}. Retrieval caps answering, and once the page is there the generator decides.",
         "fig_offon": "Offline cost per page (left: the ingest parts each method needs, median over documents) and "
-                     "online time per question (right: median per step over the questions each method ran).",
+                     "online time per question (right: median per step over the questions each method ran; the "
+                     "bar total is the sum of step medians, slightly below the median total time).",
         "desc_offon": "Offline, text RAG needs {text_off} s per page (text extraction and the text index), image RAG "
                       "{image_off} s (rendering and the image index), mixed RAG {mix_off} s (all four). Online, a "
                       "question takes {online}, mostly rerank and answer generation.",
@@ -181,8 +182,9 @@ T = {
                     "image ranking gets one term, 1/(k+r), while pages found by both rankings get two and outrank it. "
                     "On text+image questions mixed RAG reached Hit@1 {mix} against {image} for image RAG. Score-based "
                     "fusion, or giving pages missing from one ranking a neutral rank, would be the next thing to try.",
-        "disc_cost": "Text RAG was the cheapest per question ({t_tok} input tokens, {t_time}) while image and mixed "
-                     "RAG send page images to the generator ({i_tok} and {m_tok} input tokens).",
+        "disc_cost": "Text RAG used the fewest input tokens per question ({t_tok}); image and mixed RAG send page "
+                     "images to the reranker and generator ({i_tok} and {m_tok}). Time per question was similar "
+                     "({times}), because rerank and answer generation dominate for every method.",
         "h_limits": "5 Limitations",
         "limits": "With {per_type} questions per input type from {d} documents, small differences are not "
                   "statistically significant. Image questions were generated automatically and spot-checked by the "
@@ -283,7 +285,7 @@ T = {
         "desc_overview": "整體而言，{items}。每種方法的答案分數都低於 Hit@1：找到頁面是必要條件，但不是充分條件。",
         "fig_link": "正確頁有送到生成模型（在前 3 頁內）與沒有送到時的答案分數（第 1 輪）。",
         "desc_link": "正確頁有送到生成模型時，答案分數為 {inside}；沒有送到時為 {outside}。檢索決定了回答的上限，頁面送到之後則取決於生成模型。",
-        "fig_offon": "左：每頁的離線成本（各方法需要的 ingest 部分，取各文件中位數）；右：每題的線上時間（各步驟中位數，只計方法有執行的題目）。",
+        "fig_offon": "左：每頁的離線成本（各方法需要的 ingest 部分，取各文件中位數）；右：每題的線上時間（各步驟中位數，只計方法有執行的題目；長條總和是各步驟中位數相加，略低於總時間的中位數）。",
         "desc_offon": "離線時，文字 RAG 每頁需要 {text_off} 秒（抽文字與文字索引），圖片 RAG {image_off} 秒（渲染與圖片索引），混合 RAG {mix_off} 秒（四項都需要）。線上每題需要 {online}，主要花在 rerank 與生成答案。",
         "desc_offon_online": "線上每題需要 {online}，主要花在 rerank 與生成答案。這次執行沒有記錄各 ingest 步驟的離線成本。",
         "fig_calls": "左：每題的模型呼叫次數（chat 與 embedding）；右：每題的輸入與輸出 token；皆為方法有執行之題目的中位數。",
@@ -305,7 +307,7 @@ T = {
         "h_disc": "4 Discussion（討論）",
         "disc_types": "依輸入類型，Hit@1 最佳者為：{items}。",
         "disc_rrf": "混合 RAG 沒有結合兩份排名的優點。在 {doc} 中，{total} 頁裡有 {n} 頁沒有文字層。這些頁面不會出現在文字排名中，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數 1/(k+r)，而兩份排名都有的頁面得到兩項，排名就超過它。在文字＋圖片題上，混合 RAG 的 Hit@1 為 {mix}，圖片 RAG 為 {image}。下一步可嘗試以分數融合，或讓某份排名缺少的頁面以中性排名參與計算。",
-        "disc_cost": "文字 RAG 每題成本最低（輸入 {t_tok} token、{t_time}），圖片與混合 RAG 會把頁面圖片送進生成模型（輸入 {i_tok} 與 {m_tok} token）。",
+        "disc_cost": "文字 RAG 每題用的輸入 token 最少（{t_tok}）；圖片與混合 RAG 會把頁面圖片送給 reranker 與生成模型（{i_tok} 與 {m_tok}）。每題時間差不多（{times}），因為三種方法的時間主要都花在 rerank 與生成答案。",
         "h_limits": "5 Limitations（限制）",
         "limits": "每種輸入類型 {per_type} 題、來自 {d} 份文件，小的差異不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。Reranker 就是生成模型本身，不是獨立的 reranker，而且 listwise rerank 對 prompt 與候選順序敏感。印刷頁碼是以啟發式規則從頁首頁尾文字讀出。文字＋圖片題就是附上圖片的文字題，因此兩種輸入類型並非獨立。",
         "h_stage": "3.3 提升從哪裡來",
@@ -649,8 +651,8 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
         f"{ranks({m: r['rank'] for m, r in e['methods'].items()})}" for e in examples)) if examples else ""
     pages_text = "".join(f"<p>{t['disc_pages'].format(id=html.escape(p['id']), n=p['mentioned'], pages=pages(p['gold_pages']), ranks=ranks(p['ranks']))}</p>"
                          for p in findings.page_reference_mismatches(results, gold))
-    cost_text = t["disc_cost"].format(t_tok=f"{med('text', 'tokens_in'):.0f}", t_time=_s(med("text", "total_ms")),
-                                      i_tok=f"{med('image', 'tokens_in'):.0f}", m_tok=f"{med('mix', 'tokens_in'):.0f}")
+    cost_text = t["disc_cost"].format(t_tok=f"{med('text', 'tokens_in'):,.0f}", times=times,
+                                      i_tok=f"{med('image', 'tokens_in'):,.0f}", m_tok=f"{med('mix', 'tokens_in'):,.0f}")
 
     abstract = "".join(f"<p><b>{k}.</b> {d.fill(v, n=len(gold), d=len(docs), r=rounds, conclusion=conclusion + rrf_clause, best=t['best'].format(items=best_items, times=times))}</p>"
                        for k, v in t["abs"])

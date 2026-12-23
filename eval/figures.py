@@ -99,9 +99,13 @@ def _open_chart(width: int, height: int, title: str) -> list[str]:
             f'height="{height}" role="img" {FONT} font-size="12"><title>{_esc(title)}</title>']
 
 
-def _legend(names: list[str], colors: dict[str, str], y: float, x: float = 56, step: float = 110) -> str:
-    return "".join(f'<rect class="swatch" x="{x + i * step}" y="{y}" width="12" height="12" rx="2" '
-                   f'fill="{colors[n]}"/><text x="{x + i * step + 18}" y="{y + 10}" fill="{INK}">'
+def _legend(names: list[str], colors: dict[str, str], y: float, x: float = 56, step: float = 110,
+            per_row: int | None = None) -> str:
+    """Swatch + label per name, `per_row` entries per row (rows 18 px apart)."""
+    per_row = per_row or len(names) or 1
+    pos = lambda i: (x + (i % per_row) * step, y + (i // per_row) * 18)  # noqa: E731
+    return "".join(f'<rect class="swatch" x="{pos(i)[0]}" y="{pos(i)[1]}" width="12" height="12" rx="2" '
+                   f'fill="{colors[n]}"/><text x="{pos(i)[0] + 18}" y="{pos(i)[1] + 10}" fill="{INK}">'
                    f'{_esc(LABELS.get(n, n))}</text>' for i, n in enumerate(names))
 
 
@@ -196,6 +200,8 @@ def stacked_bars(groups: list[str], parts: dict[str, list[float]], part_colors: 
     """One vertical bar per group, segments in `parts` order from the baseline up, 2 px surface gaps."""
     left, right, top, bottom = 56, 16, 16, 64
     pw, ph = width - left - right, height - top - bottom
+    per_row = max(1, int((width - left) // 120))  # legend entries that fit in one row
+    height += 18 * ((len(parts) - 1) // per_row)  # extra legend rows below the plot
     totals = [sum(p[i] for p in parts.values()) for i in range(len(groups))]
     y_max, step = _axis_max(totals)
     band = pw / len(groups)
@@ -216,7 +222,8 @@ def stacked_bars(groups: list[str], parts: dict[str, list[float]], part_colors: 
                    f'{_esc(group)}</text><text x="{x + bar_w / 2:.1f}" y="{base - 5:.1f}" text-anchor="middle" '
                    f'font-size="10" fill="{MUTED}">{fmt.format(totals[gi])}</text>')
     out.append(f'<line x1="{left}" x2="{left + pw}" y1="{top + ph}" y2="{top + ph}" stroke="{MUTED}"/>')
-    out.append(_legend(list(parts), part_colors, height - 22, step=120) + "</svg>")
+    rows = (len(parts) - 1) // per_row
+    out.append(_legend(list(parts), part_colors, height - 22 - 18 * rows, step=120, per_row=per_row) + "</svg>")
     return "".join(out)
 
 

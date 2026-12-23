@@ -1,3 +1,4 @@
+import re
 import xml.etree.ElementTree as ET
 
 from eval import figures
@@ -79,6 +80,13 @@ def test_cost_accuracy():
     svg = _parse(figures.cost_accuracy({"text": (4000, 3000, 5000, 0.3, 0.1), "image": (9000, 7000, 12000, 1.0, 0.7)},
                                        x_label="input tokens"))
     assert svg.count('class="hit"') == 2 and svg.count('class="answer"') == 2 and svg.count('class="iqr"') == 2
+
+
+def test_stacked_legend_wraps_in_a_narrow_chart():
+    parts = {name: [1.0] for name in ("caption", "embed_query", "retrieve", "rerank", "generate")}
+    svg = _parse(figures.stacked_bars(["Text RAG"], parts, figures.STEP_COLORS, y_label="s", width=360))
+    xs = [float(x) for x in re.findall(r'class="swatch" x="([\d.]+)"', svg)]
+    assert len(xs) == 5 and max(xs) + 100 <= 360  # every legend entry fits inside the chart
 
 
 def test_heatmap():
