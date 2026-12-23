@@ -76,11 +76,14 @@ def test_report_mentions_page_reference_limit():
     assert "Page 5" in text and "PDF page 4" in text
 
 
-V4_CAPTIONS = ["Hit@1 by retrieval stage", "Hit@1 after each retrieval stage", "Hit@k for k",
-               "Trade-off: Hit@1 against median input tokens", "Trade-off: Hit@1 against median time",
-               "Hit@1 per document", "Where the gold page ranked", "Does the image help"]
-DISTRIBUTION_CAPTIONS = ["Hit@1 by input type with 95% confidence intervals", "Answer score per question",
-                         "Time per question", "Input tokens per question", "Time per step"]
+MAIN_CAPTIONS = ["Retrieval (Hit@1, MRR) and answer accuracy", "Answer score when the gold page reached the generator",
+                 "Offline cost per page", "Model calls per question", "Where the gains come from",
+                 "Hit@1 by retrieval stage", "Accuracy against cost"]
+APPENDIX_B = ["Appendix B", "Time per question", "Input tokens per question", "Hit@k for k", "Hit@1 per document",
+              "Where the gold page ranked", "Does the image help"]
+INGEST = {"a.pdf": {"ms": 1000, "pages": 10, "steps": {"render_ms": 1000, "text_ms": 500, "text_index_ms": 2000,
+                                                       "image_index_ms": 4000}},
+          "b.pdf": 2000}  # the old format (total ms only) still works
 
 
 def _v4_report(lang="en", text_errors=False):
@@ -90,7 +93,7 @@ def _v4_report(lang="en", text_errors=False):
     rows = _with_text_errors() if text_errors else _results()
     results = [{"answer": "a", "pred": "1", "tokens_out": 5, "llm_calls": 0 if r.get("error") else 3, "case_id": 1,
                 "turn_id": 1, "error": None, "rerank_fallback": False, **r} for r in rows]
-    return build_report(results, gold, ingest_ms={"a.pdf": 1000, "b.pdf": 2000}, textless={"a.pdf": (2, 10)},
+    return build_report(results, gold, ingest_ms=INGEST, textless={"a.pdf": (2, 10)},
                         lang=lang, run_date="2026-12-22", models=model_specs({}),
                         doc_info={"a.pdf": {"kind": "pdf", "size_bytes": 1_258_291}})
 
@@ -126,24 +129,28 @@ def test_efficiency_counts_runs_only():
     assert "What the model calls are" in html
 
 
-def test_distribution_figures():
-    text = _text(_v4_report())
-    positions = [text.find(c) for c in DISTRIBUTION_CAPTIONS]
-    assert all(p >= 0 for p in positions), dict(zip(DISTRIBUTION_CAPTIONS, positions))
+def _in_order(text, captions):
+    positions = [text.find(c) for c in captions]
+    assert all(p >= 0 for p in positions), dict(zip(captions, positions))
     assert positions == sorted(positions)
-    assert 'class="median"' in _v4_report()
 
 
-def test_stage_and_tradeoff_figures():
+def test_main_figures_then_appendix_b():
     text = _text(_v4_report())
-    positions = [text.find(c) for c in V4_CAPTIONS]
-    assert all(p >= 0 for p in positions), dict(zip(V4_CAPTIONS, positions))
-    assert positions == sorted(positions)
+    _in_order(text, MAIN_CAPTIONS)
+    _in_order(text, ["Appendix A", *APPENDIX_B])
+    assert text.find("Where the gains come from") < text.find("4 Discussion") < text.find("Appendix B")
+
+
+def test_main_figures_have_data_descriptions():
+    text = _text(_v4_report())
+    assert "When the gold page reached the generator, answer scores were Text RAG 0.80 (n=5)" in text
+    assert "Offline, text RAG needs 0.25 s per page" in text  # text extraction 0.05 + text index 0.20 (a.pdf)
 
 
 def test_v3_results_still_build():
     text = _text(_report())
-    assert "Hit@1 after each retrieval stage" not in text and "Trade-off" not in text
+    assert "Hit@1 after each retrieval stage" not in text and "Retrieval (Hit@1, MRR) and answer accuracy" in text
 
 
 def test_rerank_paragraph_uses_data():

@@ -81,12 +81,32 @@ def test_step_distributions():
     assert steps["rerank"]["text"] == [200] * 4 and len(steps["rerank"]["image"]) == 6  # runs only, stale row out
 
 
-def test_hit1_ci():
-    ci = findings.hit1_ci(_results(), GOLD)
-    p, lo, hi, n = ci["text"]["text"]
-    assert (p, n) == (1.0, 2) and lo < 1.0 and hi == approx(1.0)
-    p, lo, hi, n = ci["image"]["text"]  # image-only questions, text RAG
-    assert p == 0.5 and 0 < lo < 0.5 < hi < 1
+def test_answer_by_retrieval():
+    out = findings.answer_by_retrieval(_results(), GOLD)
+    assert out["text"]["in"] == approx((0.8, 5)) and out["text"]["out"] == approx((0.0, 1))
+    assert out["image"]["out"] == (None, 0)
+
+
+def test_call_split():
+    rows = [{**r, "llm_calls": 3} for r in _results()]  # rerank + generate (chat) and one query embedding
+    assert findings.call_split(rows, GOLD) == {"text": (2, 1), "image": (2, 1), "mix": (2, 1)}
+
+
+def test_offline_per_page():
+    ingest = {"a.pdf": {"ms": 9000, "pages": 10, "steps": {"render_ms": 1000, "text_ms": 500, "text_index_ms": 2000,
+                                                           "image_index_ms": 4000}},
+              "b.pdf": {"ms": 50, "pages": 5}}  # no step record: ignored
+    out = findings.offline_per_page(ingest)
+    assert out["text"] == approx({"text extraction": 0.05, "text index": 0.2})
+    slides = {"render_ms": 3000, "text_ms": 500, "text_index_ms": 0, "image_index_ms": 4000, "text_index_calls": 0}
+    out = findings.offline_per_page({**ingest, "c.pdf": {"ms": 1, "pages": 10, "steps": slides}})
+    assert out["text"]["text index"] == approx(0.2)  # a PDF with nothing to embed is not a cheap text index
+    assert out["image"] == approx({"rendering": 0.1, "image index": 0.4})
+    assert set(out["mix"]) == {"rendering", "text extraction", "text index", "image index"}
+
+
+def test_paired_outcomes():
+    assert findings.paired_outcomes(_results(), GOLD)["text"] == (0, 1, 1)  # better, same, worse
 
 
 def test_paired_scores():

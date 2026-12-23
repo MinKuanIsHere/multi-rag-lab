@@ -63,22 +63,22 @@ def test_dot_strip_marks_every_value_and_the_median():
     assert "Text RAG · text: median 2" in svg and svg.count('class="swatch"') == 2
 
 
-def test_ci_chart():
-    svg = _parse(figures.ci_chart(["text", "image"], {"text": [(0.5, 0.2, 0.8), None], "image": [(1.0, 0.7, 1.0)] * 2},
-                                  y_label="Hit@1"))
-    assert svg.count('class="pt"') == 3 and svg.count('class="ci"') == 3 and "0.50 (95% CI 0.20–0.80)" in svg
-
-
-def test_slope_panels():
-    svg = _parse(figures.slope_panels({"text": [(0.0, 1.0), (1.0, 1.0)], "image": [(0.5, 0.8)]},
-                                      labels=("text", "text+image"), y_label="Answer score"))
-    assert svg.count('class="pair"') == 3 and svg.count('class="median"') == 4
-
-
 def test_scatter_with_ranges():
     svg = _parse(figures.scatter_panels({"text": {"text": (0.5, 600)}}, x_label="tokens", y_label="Hit@1",
                                         x_ranges={"text": {"text": (400, 900)}}))
     assert svg.count('class="iqr"') == 1
+
+
+def test_bar_panels():
+    panels = {"text": {"text": [0.3, 0.4, 0.1], "image": [1.0, 1.0, 0.5]}, "image": {"text": [0.2, 0.2, 0.2]}}
+    svg = _parse(figures.bar_panels(panels, groups=["Hit@1", "MRR", "Answer"], y_label="score"))
+    assert svg.count('class="bar"') == 9 and "Image RAG · text · MRR: 1.00" in svg
+
+
+def test_cost_accuracy():
+    svg = _parse(figures.cost_accuracy({"text": (4000, 3000, 5000, 0.3, 0.1), "image": (9000, 7000, 12000, 1.0, 0.7)},
+                                       x_label="input tokens"))
+    assert svg.count('class="hit"') == 2 and svg.count('class="answer"') == 2 and svg.count('class="iqr"') == 2
 
 
 def test_heatmap():

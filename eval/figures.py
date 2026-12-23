@@ -84,6 +84,14 @@ def bar_chart(groups: list[str], series: dict[str, list[float | None]], *, y_lab
 BLUES = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced", "#338ced", "#257de0", "#2370cd",
          "#1b64be", "#1757ac", "#0f4a96"]  # sequential steps 100-650 of the validated palette
 BUCKET_COLORS = {"rank 1": "#0f4a96", "ranks 2-5": "#257de0", "not in top 5": "#84b9f3"}  # ordinal, validated
+STEP_COLORS = dict(zip(("caption", "embed_query", "retrieve", "rerank", "generate"),
+                       ("#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96")))  # ordinal, validated on light
+OFFLINE_COLORS = dict(zip(("rendering", "text extraction", "text index", "image index"),
+                          ("#84b9f3", "#519ced", "#1b64be", "#0f4a96")))  # ordinal, validated on light
+PAIR_COLORS = {"chat": "#0f4a96", "embedding": "#84b9f3"}  # two ordinal steps, validated
+TOKEN_COLORS = {"input": "#0f4a96", "output": "#84b9f3"}
+# diverging blue <-> red with a gray midpoint (the palette's light midpoint, one step darker to show on white)
+OUTCOME_COLORS = {"better": "#1b64be", "same": "#d5d9e1", "worse": "#ec4647"}
 
 
 def _open_chart(width: int, height: int, title: str) -> list[str]:
@@ -238,6 +246,75 @@ def heatmap(rows: list[str], cols: list[str], values: list[list[float | None]], 
     return "".join(out)
 
 
+def bar_panels(panels: dict[str, dict[str, list[float | None]]], *, groups: list[str], y_label: str,
+               y_max: float = 1.0, fmt: str = "{:.2f}", width: int = 720, height: int = 280) -> str:
+    """Small multiples (one per panel key) of grouped bars: `groups` along x, one bar per method in each group."""
+    left, top, bottom, gap = 56, 28, 64, 20
+    pw = (width - left - 16 - gap * (len(panels) - 1)) / len(panels)
+    ph = height - top - bottom
+    out = _open_chart(width, height, f"{y_label} by {' / '.join(groups)}")
+    out.append(_y_axis(left, top, pw, ph, y_max, y_max / 4, fmt, y_label))
+    methods = [m for m in COLORS if any(m in p for p in panels.values())]
+    for i, (panel, series) in enumerate(panels.items()):
+        x0, band = left + i * (pw + gap), pw / len(groups)
+        out.append(f'<text x="{x0 + pw / 2:.1f}" y="{top - 10}" text-anchor="middle" font-weight="600" '
+                   f'fill="{INK}">{_esc(panel)}</text>')
+        if i:
+            for k in range(5):
+                gy = top + ph - ph * k / 4
+                out.append(f'<line x1="{x0}" x2="{x0 + pw:.1f}" y1="{gy:.1f}" y2="{gy:.1f}" stroke="{GRID}"/>')
+        bar_w = min(18.0, (band * 0.8 - 2 * (len(methods) - 1)) / len(methods))
+        for gi, group in enumerate(groups):
+            bx = x0 + gi * band + (band - (len(methods) * bar_w + 2 * (len(methods) - 1))) / 2
+            for si, m in enumerate(methods):
+                v = (series.get(m) or [None] * len(groups))[gi]
+                if v is None:
+                    continue
+                h = ph * min(v, y_max) / y_max
+                x = bx + si * (bar_w + 2)
+                out.append(f'<path class="bar" d="{_bar_path(x, top + ph - h, bar_w, max(h, 0.5))}" '
+                           f'fill="{COLORS[m]}"><title>{_esc(LABELS[m])} · {_esc(panel)} · {_esc(group)}: '
+                           f'{fmt.format(v)}</title></path>')
+            out.append(f'<text x="{x0 + gi * band + band / 2:.1f}" y="{top + ph + 15}" text-anchor="middle" '
+                       f'font-size="11" fill="{INK}">{_esc(group)}</text>')
+        out.append(f'<line x1="{x0}" x2="{x0 + pw:.1f}" y1="{top + ph}" y2="{top + ph}" stroke="{MUTED}"/>')
+    out.append(_legend(methods, COLORS, height - 22) + "</svg>")
+    return "".join(out)
+
+
+def cost_accuracy(points: dict[str, tuple[float, float, float, float, float]], *, x_label: str,
+                  width: int = 640, height: int = 300) -> str:
+    """One column per method at its median cost x (with the interquartile range as a line): a filled dot for Hit@1
+    and a hollow dot for the answer score, joined, so cost, retrieval and answering read together.
+    `points` maps method -> (median x, x q1, x q3, Hit@1, answer score)."""
+    left, right, top, bottom = 56, 24, 16, 72
+    pw, ph = width - left - right, height - top - bottom
+    x_max, x_step = _axis_max([p[2] for p in points.values()])
+    out = _open_chart(width, height, f"Accuracy against {x_label}")
+    out.append(_y_axis(left, top, pw, ph, 1.0, 0.25, "{:.2f}", "accuracy"))
+    px, py = (lambda v: left + pw * v / x_max), (lambda v: top + ph - ph * v)  # noqa: E731
+    for j in range(round(x_max / x_step) + 1):
+        out.append(f'<text x="{px(x_step * j):.1f}" y="{top + ph + 14}" text-anchor="middle" font-size="10" '
+                   f'fill="{MUTED}">{x_step * j:.0f}</text>')
+    out.append(f'<line x1="{left}" x2="{left + pw}" y1="{top + ph}" y2="{top + ph}" stroke="{MUTED}"/>'
+               f'<text x="{left + pw / 2}" y="{top + ph + 32}" text-anchor="middle" fill="{MUTED}">'
+               f'{_esc(x_label)} per question (median; line = middle half)</text>')
+    for m, (x, q1, q3, hit, answer) in points.items():
+        c = COLORS.get(m, MUTED)
+        out.append(f'<line class="iqr" x1="{px(q1):.1f}" x2="{px(q3):.1f}" y1="{py(hit):.1f}" y2="{py(hit):.1f}" '
+                   f'stroke="{c}" stroke-width="2" stroke-opacity="0.5"/>'
+                   f'<line x1="{px(x):.1f}" x2="{px(x):.1f}" y1="{py(hit):.1f}" y2="{py(answer):.1f}" stroke="{c}" '
+                   f'stroke-width="2"/>'
+                   f'<circle class="hit" cx="{px(x):.1f}" cy="{py(hit):.1f}" r="6" fill="{c}" stroke="#fff" '
+                   f'stroke-width="2"><title>{_esc(LABELS[m])}: Hit@1 {hit:.2f}, {x:.0f} {_esc(x_label)}</title></circle>'
+                   f'<circle class="answer" cx="{px(x):.1f}" cy="{py(answer):.1f}" r="6" fill="#fff" stroke="{c}" '
+                   f'stroke-width="2.5"><title>{_esc(LABELS[m])}: answer score {answer:.2f}</title></circle>')
+    out.append(_legend(list(points), COLORS, height - 22))
+    out.append(f'<text x="{width - right}" y="{height - 12}" text-anchor="end" font-size="10.5" fill="{MUTED}">'
+               f'● Hit@1   ○ answer score</text></svg>')
+    return "".join(out)
+
+
 # --- distributions: every observation as a dot, the median as a star ---------------------------------------------
 
 def _star(cx: float, cy: float, r: float, color: str, title: str) -> str:
@@ -286,65 +363,6 @@ def dot_strip(panels: dict[str, dict[str, list[float]]], *, y_label: str, fmt: s
     out.append(_legend([m for m in COLORS if any(m in g for g in panels.values())], COLORS, height - 22))
     out.append(f'<text x="{width - 16}" y="{height - 12}" text-anchor="end" font-size="10.5" fill="{MUTED}">'
                f'dot = one question · ★ = median</text></svg>')
-    return "".join(out)
-
-
-def ci_chart(groups: list[str], series: dict[str, list[tuple[float, float, float] | None]], *, y_label: str,
-             width: int = 640, height: int = 280) -> str:
-    """A proportion per group and method as a point with its 95% confidence interval."""
-    left, right, top, bottom = 56, 16, 16, 64
-    pw, ph = width - left - right, height - top - bottom
-    out = _open_chart(width, height, f"{y_label} with 95% confidence intervals")
-    out.append(_y_axis(left, top, pw, ph, 1.0, 0.25, "{:.2f}", y_label))
-    y = lambda v: top + ph - ph * v  # noqa: E731
-    band = pw / len(groups)
-    for gi, group in enumerate(groups):
-        for si, (m, vals) in enumerate(series.items()):
-            val = vals[gi]
-            if val is None:
-                continue
-            p, lo, hi = val
-            cx, color = left + gi * band + band * (si + 1) / (len(series) + 1), COLORS.get(m, MUTED)
-            out.append(f'<line class="ci" x1="{cx:.1f}" x2="{cx:.1f}" y1="{y(lo):.1f}" y2="{y(hi):.1f}" '
-                       f'stroke="{color}" stroke-width="2"/>'
-                       f'<circle class="pt" cx="{cx:.1f}" cy="{y(p):.1f}" r="5" fill="{color}" stroke="#fff" '
-                       f'stroke-width="2"><title>{_esc(LABELS.get(m, m))} · {_esc(group)}: {p:.2f} '
-                       f'(95% CI {lo:.2f}–{hi:.2f})</title></circle>')
-        out.append(f'<text x="{left + gi * band + band / 2:.1f}" y="{top + ph + 16}" text-anchor="middle" '
-                   f'fill="{INK}">{_esc(group)}</text>')
-    out.append(f'<line x1="{left}" x2="{left + pw}" y1="{top + ph}" y2="{top + ph}" stroke="{MUTED}"/>')
-    out.append(_legend(list(series), COLORS, height - 22) + "</svg>")
-    return "".join(out)
-
-
-def slope_panels(series: dict[str, list[tuple[float, float]]], *, labels: tuple[str, str], y_label: str,
-                 width: int = 680, height: int = 300) -> str:
-    """One panel per method; each paired question is a line from its first to its second condition, with the
-    median of each side as a star."""
-    left, top, bottom, gap = 56, 28, 44, 24
-    pw = (width - left - 16 - gap * (len(series) - 1)) / len(series)
-    ph = height - top - bottom
-    out = _open_chart(width, height, f"{y_label}: {labels[0]} vs {labels[1]} per question")
-    out.append(_y_axis(left, top, pw, ph, 1.0, 0.25, "{:.2f}", y_label))
-    y = lambda v: top + ph - ph * min(v, 1.0)  # noqa: E731
-    for i, (m, pairs) in enumerate(series.items()):
-        x0, color = left + i * (pw + gap), COLORS.get(m, MUTED)
-        xa, xb = x0 + pw * 0.2, x0 + pw * 0.8
-        out.append(f'<text x="{x0 + pw / 2:.1f}" y="{top - 10}" text-anchor="middle" font-weight="600" '
-                   f'fill="{INK}">{_esc(LABELS.get(m, m))}</text>')
-        for side, xs in ((labels[0], xa), (labels[1], xb)):
-            out.append(f'<text x="{xs:.1f}" y="{top + ph + 16}" text-anchor="middle" fill="{INK}">{_esc(side)}</text>')
-        out.append(f'<line x1="{x0}" x2="{x0 + pw:.1f}" y1="{top + ph}" y2="{top + ph}" stroke="{MUTED}"/>')
-        for j, (a, b) in enumerate(pairs):
-            dx = _jitter(j) * 14  # spread identical pairs so each stays visible
-            out.append(f'<line class="pair" x1="{xa + dx:.1f}" y1="{y(a):.1f}" x2="{xb + dx:.1f}" y2="{y(b):.1f}" '
-                       f'stroke="{color}" stroke-opacity="0.4" stroke-width="1.5"/>')
-        if pairs:
-            for side, xs, vals in ((labels[0], xa, [a for a, _ in pairs]), (labels[1], xb, [b for _, b in pairs])):
-                out.append(_star(xs, y(median(vals)), 8, color,
-                                 f"{LABELS.get(m, m)} · {side}: median {median(vals):.2f} (n={len(vals)})"))
-    out.append(f'<text x="{width - 16}" y="{height - 6}" text-anchor="end" font-size="10.5" fill="{MUTED}">'
-               f'line = one question pair · ★ = median</text></svg>')
     return "".join(out)
 
 

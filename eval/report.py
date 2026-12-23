@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from statistics import mean, median
+from statistics import mean, median, quantiles
 
 from rag_api.config import TEXTLESS_CHARS
 from rag_api.models import ModelSpec, model_specs
@@ -132,11 +132,32 @@ T = {
                  "the evaluation and this report are produced by <code>python -m eval.goldset</code>, "
                  "<code>python -m eval.run_eval --rounds 3</code> and <code>python -m eval.report</code>. Dataset "
                  "PDFs are downloaded by script and not redistributed.",
-        "h_results": "3 Results", "h_acc": "3.1 Retrieval and answers", "h_eff": "3.2 Latency and tokens",
+        "h_results": "3 Results", "h_acc": "3.1 Retrieval and answers", "h_eff": "3.2 Cost: time, model calls and tokens",
+        "h_appb": "Appendix B. Supplementary figures",
+        "fig_overview": "Retrieval (Hit@1, MRR) and answer accuracy by input type and method (round 1).",
+        "desc_overview": "Overall, {items}. For every method the answer score stays below Hit@1: finding the page is "
+                         "necessary, not sufficient.",
+        "fig_link": "Answer score when the gold page reached the generator (it was among the top 3 pages) and when "
+                    "it did not (round 1).",
+        "desc_link": "When the gold page reached the generator, answer scores were {inside}; when it did not, "
+                     "{outside}. Retrieval caps answering, and once the page is there the generator decides.",
+        "fig_offon": "Offline cost per page (left: the ingest parts each method needs, median over documents) and "
+                     "online time per question (right: median per step over the questions each method ran).",
+        "desc_offon": "Offline, text RAG needs {text_off} s per page (text extraction and the text index), image RAG "
+                      "{image_off} s (rendering and the image index), mixed RAG {mix_off} s (all four). Online, a "
+                      "question takes {online}, mostly rerank and answer generation.",
+        "desc_offon_online": "Online, a question takes {online}, mostly rerank and answer generation. Offline cost "
+                             "per ingest step was not recorded for this run.",
+        "fig_calls": "Model calls per question (left: chat vs embedding) and input and output tokens per question "
+                     "(right); medians over the questions each method ran.",
+        "desc_calls": "Chat calls per question: {chat}; embedding calls: {emb}. Input tokens dominate the cost: "
+                      "{tokens}, while answers stay under {out_max} output tokens.",
+        "fig_costacc": "Accuracy against cost: median input tokens per question (line: middle half of questions), "
+                       "Hit@1 (filled) and answer score (hollow) over all questions.",
+        "desc_costacc": "{items}.",
+        "desc_stage": "Rerank gives the largest gain for every method ({rerank}).",
+        "desc_stage_fusion": " Before rerank, the fusion fix lifts mixed RAG from {plain} to {fused}.",
         "acc_caption": "Accuracy by method and input type (round 1).",
-        "fig_hit": "Hit@1 by input type with 95% confidence intervals (Wilson; round 1).",
-        "fig_score": "Answer score per question (round 1): each dot is a question, the star the median. Image-only "
-                     "answers are scored on the page number they give; a method that could not run scores 0.",
         "limits_v4": "Pages a question names are put first among the candidates; when a rerank reply cannot be "
                      "parsed, that order is kept, so in that case the rule, not the reranker, decides which page "
                      "leads, and the page-reference stage itself can lower Hit@1 before rerank. The rerank fallback "
@@ -153,7 +174,6 @@ T = {
         "fig_time": "Time per question by input type (all rounds, runs only): each dot is a question, the star the "
                     "median.",
         "fig_tin": "Input tokens per question by input type (all rounds, runs only).",
-        "fig_steps": "Time per step (all rounds, runs only).",
         "h_disc": "4 Discussion",
         "disc_types": "By input type, the best Hit@1 was: {items}.",
         "disc_rrf": "Mixed RAG did not combine the strengths of both rankings. In {doc}, {n} of {total} pages have no "
@@ -172,18 +192,14 @@ T = {
                   "the prompt and to candidate order. Printed page numbers are read with a heuristic from header and "
                   "footer text. Text+image questions are the text questions with an image attached, so the two input "
                   "types are not independent.",
-        "h_stage": "3.3 Stages, trade-offs and pairs",
-        "fig_trade_tok": "Trade-off: Hit@1 against median input tokens per question, by input type; the line spans "
-                         "the middle half of questions (25th–75th percentile).",
-        "fig_trade_time": "Trade-off: Hit@1 against median time per question (seconds), by input type; the line "
-                          "spans the 25th–75th percentile.",
+        "h_stage": "3.3 Where the gains come from",
+        "fig_pair_out": "Does the image help? Question pairs whose answer score got better, stayed the same or got "
+                        "worse when the evidence image was attached (round 1).",
         "stage_caption": "Hit@1 by retrieval stage (round 1); plain RRF is mixed RAG before the fusion fix.",
         "fig_stage": "Hit@1 after each retrieval stage (round 1).",
         "fig_curve": "Hit@k for k = 1–5 after rerank.",
         "fig_doc": "Hit@1 per document and method.",
         "fig_buckets": "Where the gold page ranked after rerank (questions).",
-        "fig_pair": "Does the image help? Answer score of each question without (text) and with (text+image) its "
-                    "evidence image; each line is one question pair, the star the median.",
         "disc_rerank": "Rerank changed Hit@1 (after page references → after rerank): {items}. It cost a median "
                        "{costs} per question; {fallbacks} of {total} rerank replies could not be parsed and kept the "
                        "retrieval order.",
@@ -261,10 +277,22 @@ T = {
         "models_caption": "模型與存取方式。三個 H100 模型以 vLLM {vllm} 提供服務。",
         "settings_caption": "實驗設定。",
         "repro": "全部以 Docker Compose 執行（rag-api、mcp、LiteLLM 1.113.5 與 PostgreSQL）。黃金集、評測與本報告分別由 <code>python -m eval.goldset</code>、<code>python -m eval.run_eval --rounds 3</code> 與 <code>python -m eval.report</code> 產生。資料集 PDF 以腳本下載，不重新散布。",
-        "h_results": "3 Results（結果）", "h_acc": "3.1 檢索與答案", "h_eff": "3.2 延遲與 token",
+        "h_results": "3 Results（結果）", "h_acc": "3.1 檢索與答案", "h_eff": "3.2 成本：時間、模型呼叫與 token",
+        "h_appb": "Appendix B. 補充圖表",
+        "fig_overview": "各輸入類型與方法的檢索準確度（Hit@1、MRR）與回答準確度（第 1 輪）。",
+        "desc_overview": "整體而言，{items}。每種方法的答案分數都低於 Hit@1：找到頁面是必要條件，但不是充分條件。",
+        "fig_link": "正確頁有送到生成模型（在前 3 頁內）與沒有送到時的答案分數（第 1 輪）。",
+        "desc_link": "正確頁有送到生成模型時，答案分數為 {inside}；沒有送到時為 {outside}。檢索決定了回答的上限，頁面送到之後則取決於生成模型。",
+        "fig_offon": "左：每頁的離線成本（各方法需要的 ingest 部分，取各文件中位數）；右：每題的線上時間（各步驟中位數，只計方法有執行的題目）。",
+        "desc_offon": "離線時，文字 RAG 每頁需要 {text_off} 秒（抽文字與文字索引），圖片 RAG {image_off} 秒（渲染與圖片索引），混合 RAG {mix_off} 秒（四項都需要）。線上每題需要 {online}，主要花在 rerank 與生成答案。",
+        "desc_offon_online": "線上每題需要 {online}，主要花在 rerank 與生成答案。這次執行沒有記錄各 ingest 步驟的離線成本。",
+        "fig_calls": "左：每題的模型呼叫次數（chat 與 embedding）；右：每題的輸入與輸出 token；皆為方法有執行之題目的中位數。",
+        "desc_calls": "每題的 chat 呼叫：{chat}；embedding 呼叫：{emb}。成本主要來自輸入 token：{tokens}；答案的輸出 token 都在 {out_max} 以下。",
+        "fig_costacc": "準確度對成本：每題輸入 token 中位數（橫線為中間一半題目的範圍），Hit@1（實心）與答案分數（空心），計算全部題目。",
+        "desc_costacc": "{items}。",
+        "desc_stage": "Rerank 對每種方法都是最大的提升（{rerank}）。",
+        "desc_stage_fusion": "在 rerank 之前，改良融合方式讓混合 RAG 從 {plain} 提升到 {fused}。",
         "acc_caption": "各方法與輸入類型的準確度（第 1 輪）。",
-        "fig_hit": "各輸入類型的 Hit@1 與 95% 信賴區間（Wilson；第 1 輪）。",
-        "fig_score": "每題的答案分數（第 1 輪）：每個點是一題，星號為中位數。純圖片題以回答的頁碼計分；方法無法執行時記為 0。",
         "limits_v4": "問題提到的頁面會排到候選最前面；rerank 回覆無法解析時會沿用這個順序，因此在這種情況下，是規則而不是 reranker 決定哪一頁排第一；頁碼感知這個階段本身也可能讓 rerank 前的 Hit@1 下降。rerank fallback 只計算完全讀不到 JSON 排序的回覆；排序為空或不是數字的回覆同樣沿用原順序，但沒有計入。",
         "eff_caption": "各方法的效率：所有輪次的中位數，只計算方法實際有執行的題目（n）；文字 RAG 在沒有文字層的文件上不會執行。",
         "calls_caption": "模型呼叫的組成（每題；經 LiteLLM 的 chat 與 embedding 呼叫）。",
@@ -274,22 +302,19 @@ T = {
                        ["mix", "4", "5", "caption（有圖時）· 文字 embedding · 多模態 embedding · rerank · 回答（文件沒有文字層時少一次）"]],
         "fig_time": "各輸入類型的每題時間（所有輪次，只計有執行的題目）：每個點是一題，星號為中位數。",
         "fig_tin": "各輸入類型的每題輸入 token（所有輪次，只計有執行的題目）。",
-        "fig_steps": "各步驟時間（所有輪次，只計有執行的題目）。",
         "h_disc": "4 Discussion（討論）",
         "disc_types": "依輸入類型，Hit@1 最佳者為：{items}。",
         "disc_rrf": "混合 RAG 沒有結合兩份排名的優點。在 {doc} 中，{total} 頁裡有 {n} 頁沒有文字層。這些頁面不會出現在文字排名中，因此在 RRF 下，只被圖片排名找到的頁面只得到一項分數 1/(k+r)，而兩份排名都有的頁面得到兩項，排名就超過它。在文字＋圖片題上，混合 RAG 的 Hit@1 為 {mix}，圖片 RAG 為 {image}。下一步可嘗試以分數融合，或讓某份排名缺少的頁面以中性排名參與計算。",
         "disc_cost": "文字 RAG 每題成本最低（輸入 {t_tok} token、{t_time}），圖片與混合 RAG 會把頁面圖片送進生成模型（輸入 {i_tok} 與 {m_tok} token）。",
         "h_limits": "5 Limitations（限制）",
         "limits": "每種輸入類型 {per_type} 題、來自 {d} 份文件，小的差異不具統計顯著性。圖片題為自動產生，並由建置系統的同一人抽查。延遲為經由遠端 API 的端到端時間，受網路與服務負載影響。每種模態只測試了一個生成模型與一個 embedding 模型。Reranker 就是生成模型本身，不是獨立的 reranker，而且 listwise rerank 對 prompt 與候選順序敏感。印刷頁碼是以啟發式規則從頁首頁尾文字讀出。文字＋圖片題就是附上圖片的文字題，因此兩種輸入類型並非獨立。",
-        "h_stage": "3.3 各階段、取捨與成對比較",
-        "fig_trade_tok": "取捨：Hit@1 對每題輸入 token 中位數，依輸入類型分面；橫線為中間一半題目的範圍（第 25–75 百分位）。",
-        "fig_trade_time": "取捨：Hit@1 對每題時間中位數（秒），依輸入類型分面；橫線為第 25–75 百分位。",
+        "h_stage": "3.3 提升從哪裡來",
+        "fig_pair_out": "圖片有幫助嗎？附上證據圖後，答案分數變好、不變或變差的題目對數（第 1 輪）。",
         "stage_caption": "各檢索階段的 Hit@1（第 1 輪）；plain RRF 為混合 RAG 改良融合前的結果。",
         "fig_stage": "各檢索階段後的 Hit@1（第 1 輪）。",
         "fig_curve": "rerank 後 k = 1–5 的 Hit@k。",
         "fig_doc": "各文件 × 方法的 Hit@1。",
         "fig_buckets": "rerank 後正確頁的排名分布（題數）。",
-        "fig_pair": "圖片有幫助嗎？同一題不附圖（文字）與附上證據圖（文字＋圖片）的答案分數；每條線是一對題目，星號為中位數。",
         "disc_rerank": "Rerank 讓 Hit@1 改變（頁碼感知後 → rerank 後）：{items}。每題成本中位數為 {costs}；{total} 次 rerank 中有 {fallbacks} 次回覆無法解析，沿用檢索順序。",
         "disc_pageref": "{q} 題提到頁碼。頁碼感知讓 Hit@1 改變（檢索後 → 頁碼感知後，全部題目）：{items}。",
         "disc_pageref_n": "{q} 題提到頁碼。頁碼感知讓 Hit@1 改變（檢索後 → 頁碼感知後，全部題目）：{items}。",
@@ -382,41 +407,19 @@ def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[st
     if not stages:
         return "", ""
     first = [r for r in results if r["round"] == 1 and r.get("stage_rankings")]
-    trade = findings.tradeoff(results, gold)
-    fig = lambda key, svg: d.figure(t[key], svg)  # noqa: E731
     stage_names = [s for s in findings.STAGES if any(s in v for v in stages.values())]
     steps = findings.step_medians(results, gold)
-    per_doc = findings.per_doc_hit1(results, gold)
-    buckets = findings.rank_buckets(results, gold)
     pairs = findings.paired(results, gold)
-    paired_scores = findings.paired_scores(results, gold)
     stage_table = d.table(t["stage_caption"], ["method", *(s.replace("_", " ") for s in stage_names)],
                           [[m, *(_f(v.get(s)) if s in v else "—" for s in stage_names)] for m, v in stages.items()])
-    trade_panels = lambda key, scale: {x: {m: (v["hit1"], v[key] / scale) for m, v in ms.items()}  # noqa: E731
-                                       for x, ms in trade.items()}
-    trade_ranges = lambda key, scale: {x: {m: (v[f"{key}_q1"] / scale, v[f"{key}_q3"] / scale)  # noqa: E731
-                                           for m, v in ms.items()} for x, ms in trade.items()}
-    figs = [
-        fig("fig_stage", figures.line_chart([s.replace("_", " ") for s in stage_names],
-                                            {m: [v.get(s) for s in stage_names] for m, v in stages.items()},
-                                            x_label="stage", y_label="Hit@1")),
-        fig("fig_curve", figures.line_chart([1, 2, 3, 4, 5], findings.hit_curve(results, gold), x_label="k",
-                                            y_label="Hit@k")),
-        fig("fig_trade_tok", figures.scatter_panels(trade_panels("tokens", 1), x_label="Median input tokens",
-                                                    y_label="Hit@1", x_ranges=trade_ranges("tokens", 1))),
-        fig("fig_trade_time", figures.scatter_panels(trade_panels("ms", 1000), x_label="Median seconds per question",
-                                                     y_label="Hit@1", x_ranges=trade_ranges("ms", 1000))),
-        fig("fig_doc", figures.heatmap(list(per_doc), [METHOD_NAMES[m] for m in METHODS],
-                                       [[per_doc[doc].get(m) for m in METHODS] for doc in per_doc])),
-        fig("fig_buckets", figures.stacked_bars(
-            [METHOD_NAMES[m] for m in buckets],
-            {name: [buckets[m][i] for m in buckets] for i, name in enumerate(figures.BUCKET_COLORS)},
-            figures.BUCKET_COLORS, y_label="Questions")),
-    ]
-    if paired_scores:
-        figs.append(fig("fig_pair", figures.slope_panels(paired_scores, labels=("text", "text+image"),
-                                                         y_label="Answer score")))
-    figs.insert(0, stage_table)
+    rerank = findings.rerank_effect(results, gold)
+    desc = t["desc_stage"].format(rerank=_arrows(rerank, t["sep"]))
+    if "retrieve_plain" in stages.get("mix", {}):
+        desc += t["desc_stage_fusion"].format(plain=f"{stages['mix']['retrieve_plain']:.2f}",
+                                              fused=f"{stages['mix']['retrieve']:.2f}")
+    figs = [stage_table, d.figure(t["fig_stage"], figures.line_chart(
+        [s.replace("_", " ") for s in stage_names], {m: [v.get(s) for s in stage_names] for m, v in stages.items()},
+        x_label="stage", y_label="Hit@1")), f'<p class="desc">{desc}</p>']
 
     paragraphs = []
     coverage = findings.text_coverage(results, gold)
@@ -444,7 +447,7 @@ def _v4_section(d: "_Doc", t: dict, results: list[dict], gold: dict) -> tuple[st
     if pairs:
         paragraphs.append(t["disc_pairs"].format(hits=_arrows({m: p["hit1"] for m, p in pairs.items()}, t["sep"]),
                                                  scores=_arrows({m: p["score"] for m, p in pairs.items()}, t["sep"])))
-    return (f"<h3>{t['h_stage']}</h3>" + "".join(figs), "".join(f"<p>{p}</p>" for p in paragraphs))
+    return "".join(figs), "".join(f"<p>{p}</p>" for p in paragraphs)
 
 
 def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str, int],
@@ -453,6 +456,9 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
     t, d = T[lang], _Doc()
     models = models if models is not None else model_specs()
     results = [r for r in results if r["id"] in gold]  # stale rows from an older goldset
+    # ingest.json holds {doc: ms} (older runs) or {doc: {"ms", "pages", "steps"}} (eval.measure_ingest)
+    ingest_full = ingest_ms
+    ingest_ms = {doc: v["ms"] if isinstance(v, dict) else v for doc, v in ingest_full.items()}
     textless = textless or {}
     first = [r for r in results if r["round"] == 1]
     rounds = len({r["round"] for r in results})
@@ -503,22 +509,100 @@ def build_report(results: list[dict], gold: dict[str, dict], ingest_ms: dict[str
                           f"{med(m, 'llm_calls'):.0f}", str(len(per_method[m]))] for m in METHODS if per_method[m]])
     calls_table = d.table(t["calls_caption"], t["calls_head"], t["calls_rows"])
 
-    ci = findings.hit1_ci(results, gold)
+    # --- figures, built in document order (figures are numbered as they are created) -------------------------------
+    ran = [m for m in METHODS if per_method[m]]
+    names = lambda vals, fmt="{:.2f}": t["sep"].join(f"{METHOD_NAMES[m]} {fmt.format(v)}"  # noqa: E731
+                                                     for m, v in vals.items())
+    desc = lambda text: f'<p class="desc">{text}</p>'  # noqa: E731
     fig_pipeline = d.figure(t["fig_pipeline"], figures.pipeline_svg(models))
     fig_arch = d.figure(t["fig_arch"], figures.system_svg(models))
-    fig_hit = d.figure(t["fig_hit"], figures.ci_chart(
-        types, {m: [ci[x][m][:3] if m in ci.get(x, {}) else None for x in types] for m in METHODS}, y_label="Hit@1"))
+
+    # 3.1 retrieval and answers
+    scores = findings.score_distributions(results, gold)
+    answer_all = {m: mean(s for x in scores for s in scores[x].get(m, [])) for m in METHODS
+                  if any(scores[x].get(m) for x in scores)}
+    hit_all = {m: mean(hit_at_k(r["ranked_page_nos"], gold[r["id"]]["gold_pages"], 1) for r in first if r["method"] == m)
+               for m in METHODS if any(r["method"] == m for r in first)}
+    fig_overview = d.figure(t["fig_overview"], figures.bar_panels(
+        {x: {m: [acc[(m, x)]["hit"][0], acc[(m, x)]["mrr"], acc[(m, x)]["score"]] for m in METHODS if (m, x) in acc}
+         for x in types}, groups=["Hit@1", "MRR", "answer"], y_label="accuracy"))
+    fig_overview += desc(t["desc_overview"].format(items=t["sep"].join(
+        f"{METHOD_NAMES[m]} Hit@1 {hit_all[m]:.2f} / {t['answer_score'].lower()} {answer_all.get(m, 0):.2f}"
+        for m in hit_all)))
+    link = findings.answer_by_retrieval(results, gold)
+    link_text = lambda side: t["sep"].join(  # noqa: E731
+        f"{METHOD_NAMES[m]} {'—' if v[side][0] is None else f'{v[side][0]:.2f}'} (n={v[side][1]})" for m, v in link.items())
+    fig_link = (d.figure(t["fig_link"], figures.bar_chart(
+        ["gold page reached the generator", "gold page did not"],
+        {m: [v["in"][0], v["out"][0]] for m, v in link.items()}, y_label="answer score", y_max=1.0)) +
+        desc(t["desc_link"].format(inside=link_text("in"), outside=link_text("out")))) if link else ""
+
+    # 3.2 cost: time (offline and online), model calls and tokens
+    offline = findings.offline_per_page(ingest_full)
+    steps_med = findings.step_medians(results, gold)
+    online_svg = figures.stacked_bars(
+        [METHOD_NAMES[m] for m in ran], {s: [steps_med.get(m, {}).get(s, 0) / 1000 for m in ran]
+                                         for s in figures.STEP_COLORS if any(s in v for v in steps_med.values())},
+        figures.STEP_COLORS, y_label="online s per question", fmt="{:.1f}", width=360)
+    online = names({m: med(m, "total_ms") / 1000 for m in ran}, "{:.1f} s")
+    if offline:
+        offline_svg = figures.stacked_bars(
+            [METHOD_NAMES[m] for m in offline], {p: [offline[m].get(p, 0) for m in offline]
+                                                 for p in figures.OFFLINE_COLORS},
+            figures.OFFLINE_COLORS, y_label="offline s per page", fmt="{:.2f}", width=360)
+        total_off = {m: f"{sum(v.values()):.2f}" for m, v in offline.items()}
+        fig_offon = d.figure(t["fig_offon"], offline_svg + online_svg) + desc(t["desc_offon"].format(
+            text_off=total_off["text"], image_off=total_off["image"], mix_off=total_off["mix"], online=online))
+    else:
+        fig_offon = d.figure(t["fig_offon"], online_svg) + desc(t["desc_offon_online"].format(online=online))
+    calls = findings.call_split(results, gold)
+    tokens = {m: (med(m, "tokens_in"), med(m, "tokens_out")) for m in ran}
+    fig_calls = d.figure(t["fig_calls"], figures.stacked_bars(
+        [METHOD_NAMES[m] for m in calls], {"chat": [c for c, _ in calls.values()],
+                                           "embedding": [e for _, e in calls.values()]},
+        figures.PAIR_COLORS, y_label="calls per question", width=360) + figures.stacked_bars(
+        [METHOD_NAMES[m] for m in ran], {"input": [tokens[m][0] for m in ran], "output": [tokens[m][1] for m in ran]},
+        figures.TOKEN_COLORS, y_label="tokens per question", width=360)) + desc(t["desc_calls"].format(
+            chat=names({m: c for m, (c, _) in calls.items()}, "{:.0f}"),
+            emb=names({m: e for m, (_, e) in calls.items()}, "{:.0f}"),
+            tokens=names({m: v[0] for m, v in tokens.items()}, "{:,.0f}"),
+            out_max=f"{50 * -(-max(v[1] for v in tokens.values()) // 50):.0f}"))
+
+    # 3.3 where the gains come from, and accuracy against cost
+    stage_section, stage_paragraphs = _v4_section(d, t, results, gold)
+    tok_runs = findings.distributions(results, gold, "tokens_in")
+    costacc_points = {}
+    for m in ran:
+        vals = sorted(v for x in tok_runs for v in tok_runs[x].get(m, []))
+        q1, q3 = (quantiles(vals, n=4)[::2] if len(vals) > 1 else (vals[0], vals[0]))
+        costacc_points[m] = (median(vals), q1, q3, hit_all.get(m, 0.0), answer_all.get(m, 0.0))
+    fig_costacc = d.figure(t["fig_costacc"], figures.cost_accuracy(costacc_points, x_label="input tokens")) + desc(
+        t["desc_costacc"].format(items="; ".join(
+            f"{METHOD_NAMES[m]}: {x:,.0f} tokens for Hit@1 {h:.2f} and {t['answer_score'].lower()} {a:.2f}"
+            for m, (x, _, _, h, a) in costacc_points.items())))
+
+    # Appendix B: supplementary figures
     def dots(key: str, panels: dict, **kw) -> str:  # no figure (and no figure number) without data
         return d.figure(t[key], figures.dot_strip(panels, **kw)) if panels else ""
 
-    fig_score = dots("fig_score", findings.score_distributions(results, gold), y_label="Answer score", y_max=1.0)
-    fig_time = dots("fig_time", findings.distributions(results, gold, "total_ms"), y_label="seconds", scale=1000)
-    fig_tin = dots("fig_tin", findings.distributions(results, gold, "tokens_in"), y_label="input tokens")
-    step_dist = findings.step_distributions(results, gold)
-    fig_steps = dots("fig_steps", {s: step_dist[s] for s in ("embed_query", "rerank", "generate") if s in step_dist},
-                     y_label="seconds", scale=1000)
-
-    stage_section, stage_paragraphs = _v4_section(d, t, results, gold)
+    appendix_b = [dots("fig_time", findings.distributions(results, gold, "total_ms"), y_label="seconds", scale=1000),
+                  dots("fig_tin", tok_runs, y_label="input tokens"),
+                  d.figure(t["fig_curve"], figures.line_chart([1, 2, 3, 4, 5], findings.hit_curve(results, gold),
+                                                              x_label="k", y_label="Hit@k"))]
+    per_doc = findings.per_doc_hit1(results, gold)
+    appendix_b.append(d.figure(t["fig_doc"], figures.heatmap(
+        list(per_doc), [METHOD_NAMES[m] for m in METHODS], [[per_doc[doc].get(m) for m in METHODS] for doc in per_doc])))
+    buckets = findings.rank_buckets(results, gold)
+    appendix_b.append(d.figure(t["fig_buckets"], figures.stacked_bars(
+        [METHOD_NAMES[m] for m in buckets],
+        {name: [buckets[m][i] for m in buckets] for i, name in enumerate(figures.BUCKET_COLORS)},
+        figures.BUCKET_COLORS, y_label="Questions")))
+    outcomes = findings.paired_outcomes(results, gold)
+    if outcomes:
+        appendix_b.append(d.figure(t["fig_pair_out"], figures.stacked_bars(
+            [METHOD_NAMES[m] for m in outcomes],
+            {k: [outcomes[m][i] for m in outcomes] for i, k in enumerate(figures.OUTCOME_COLORS)},
+            figures.OUTCOME_COLORS, y_label="question pairs")))
 
     app_rows = []
     for gid, g in gold.items():
@@ -597,15 +681,16 @@ ol.refs li{{margin-bottom:6px;font-size:14px}}a{{color:#1f5fb0}}td b{{color:#0b7
 <h3>{t['h_settings']}</h3>{settings_table}
 <h3>{t['h_repro']}</h3><p>{t['repro']}</p>
 <h2>{t['h_results']}</h2>
-<h3>{t['h_acc']}</h3>{acc_table}{fig_hit}{fig_score}
-<h3>{t['h_eff']}</h3>{eff_table}{calls_table}{fig_time}{fig_tin}{fig_steps}
-{stage_section}
+<h3>{t['h_acc']}</h3>{fig_overview}{fig_link}{acc_table}
+<h3>{t['h_eff']}</h3>{fig_offon}{fig_calls}{eff_table}{calls_table}
+<h3>{t['h_stage']}</h3>{stage_section}{fig_costacc}
 <h2>{t['h_disc']}</h2><p>{t['disc_types'].format(items=best_items)}</p><p>{rrf_text}</p>{stage_paragraphs}<p>{cost_text}</p><p>{examples_text}</p>{pages_text}
 <h2>{t['h_limits']}</h2><p>{t['limits'].format(per_type=per_type, d=len(docs))}{' ' + t['limits_v4'] if stage_section else ''}</p>
 <h2>{t['h_concl']}</h2><p>{t['concl'].format(date=html.escape(run_date), conclusion=conclusion, rrf=rrf_clause)}</p>
 <h2>{t['h_cite']}</h2><pre>{html.escape(BIBTEX)}</pre>
 <h2>{t['h_refs']}</h2><ol class="refs">{refs}</ol>
 <h2>{t['h_app']}</h2>{app_table}
+<h2>{t['h_appb']}</h2>{''.join(appendix_b)}
 </body></html>"""
 
 

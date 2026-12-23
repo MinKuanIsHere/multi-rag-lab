@@ -1,6 +1,5 @@
 """Facts computed from round-1 results, shared by the report and the overview page."""
 import re
-from math import sqrt
 from statistics import mean, median, quantiles
 
 METHODS = ("text", "image", "mix")
@@ -140,18 +139,6 @@ def score_distributions(results: list[dict], gold: dict) -> dict[str, dict[str, 
             for x in INPUT_TYPES if any(gold[r["id"]]["input_type"] == x for r in rows)}
 
 
-def hit1_ci(results: list[dict], gold: dict, z: float = 1.96) -> dict[str, dict[str, tuple[float, float, float, int]]]:
-    """Hit@1 per input type and method with a 95% Wilson interval: (p, low, high, n)."""
-    out = {}
-    for x in INPUT_TYPES:
-        for m, rows in _by_method([r for r in _first(results, gold) if gold[r["id"]]["input_type"] == x]).items():
-            n, p = len(rows), mean(_hit(r, gold) for r in rows)
-            centre, half = (p + z * z / (2 * n)) / (1 + z * z / n), \
-                z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-            out.setdefault(x, {})[m] = (p, max(0.0, centre - half), min(1.0, centre + half), n)
-    return out
-
-
 def tradeoff(results: list[dict], gold: dict) -> dict[str, dict[str, dict[str, float]]]:
     """Per input type and method: Hit@1 (round 1, every question) and the median and quartiles of input tokens and
     time per question (all rounds, runs only)."""
@@ -176,6 +163,56 @@ def step_medians(results: list[dict], gold: dict) -> dict[str, dict[str, float]]
     steps = step_distributions(results, gold)
     return {m: {s: median(steps[s][m]) for s in steps if steps[s].get(m)} for m in METHODS
             if any(steps[s].get(m) for s in steps)}
+
+
+CONTEXT_K = 3  # pages the generator sees (rag_api.config.CONTEXT_K)
+OFFLINE_PARTS = {"rendering": "render_ms", "text extraction": "text_ms", "text index": "text_index_ms",
+                 "image index": "image_index_ms"}
+OFFLINE_NEEDS = {"text": ("text extraction", "text index"), "image": ("rendering", "image index"),
+                 "mix": ("rendering", "text extraction", "text index", "image index")}
+CHAT_STEPS = ("caption", "rerank", "generate")
+
+
+def answer_by_retrieval(results: list[dict], gold: dict) -> dict[str, dict[str, tuple[float | None, int]]]:
+    """Round-1 answer score when the gold page reached the generator (in the top CONTEXT_K) and when it did not:
+    {method: {"in": (mean, n), "out": (mean, n)}}; a method that could not run scores 0 and counts as "out"."""
+    rows = [r for r in _first(results, gold) if r.get("score") is not None or r.get("error")]
+    out = {}
+    for m, sel in _by_method(rows).items():
+        split = {"in": [], "out": []}
+        for r in sel:
+            reached = bool(set(r["ranked_page_nos"][:CONTEXT_K]) & set(gold[r["id"]]["gold_pages"]))
+            split["in" if reached else "out"].append(r["score"] or 0.0)
+        out[m] = {k: (mean(v) if v else None, len(v)) for k, v in split.items()}
+    return out
+
+
+def call_split(results: list[dict], gold: dict) -> dict[str, tuple[float, float]]:
+    """Median chat (LLM) and embedding calls per question, runs only. Chat calls are the caption, rerank and answer
+    steps that ran; the rest of the recorded model calls are embeddings."""
+    out = {}
+    for m, rows in _by_method(_runs(results, gold)).items():
+        chat = [sum(s in r["step_ms"] for s in CHAT_STEPS) for r in rows]
+        out[m] = (median(chat), median(r["llm_calls"] - c for r, c in zip(rows, chat)))
+    return out
+
+
+def offline_per_page(ingest: dict[str, dict]) -> dict[str, dict[str, float]]:
+    """Median offline seconds per page for each ingest part a method needs (documents with recorded steps only)."""
+    docs = [v for v in ingest.values() if isinstance(v, dict) and v.get("steps") and v.get("pages")]
+    if not docs:
+        return {}
+    # the text index only counts documents that have one: on a PDF without a text layer it costs 0 but is useless
+    with_text = [d for d in docs if d["steps"].get("text_index_calls", 1)] or docs
+    per_page = {part: median(d["steps"][key] / d["pages"] / 1000 for d in (with_text if part == "text index" else docs))
+                for part, key in OFFLINE_PARTS.items()}
+    return {m: {part: per_page[part] for part in parts} for m, parts in OFFLINE_NEEDS.items()}
+
+
+def paired_outcomes(results: list[dict], gold: dict) -> dict[str, tuple[int, int, int]]:
+    """Per method: question pairs whose answer score got better, stayed the same, got worse with the image."""
+    return {m: (sum(b > a for a, b in ps), sum(b == a for a, b in ps), sum(b < a for a, b in ps))
+            for m, ps in paired_scores(results, gold).items()}
 
 
 def paired_scores(results: list[dict], gold: dict) -> dict[str, list[tuple[float, float]]]:
