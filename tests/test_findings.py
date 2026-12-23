@@ -99,8 +99,8 @@ def test_offline_per_page():
     out = findings.offline_per_page(ingest)
     assert out["text"] == approx({"text extraction": 0.05, "text index": 0.2})
     slides = {"render_ms": 3000, "text_ms": 500, "text_index_ms": 0, "image_index_ms": 4000, "text_index_calls": 0}
-    out = findings.offline_per_page({**ingest, "c.pdf": {"ms": 1, "pages": 10, "steps": slides}})
-    assert out["text"]["text index"] == approx(0.2)  # a PDF with nothing to embed is not a cheap text index
+    with_slides = findings.offline_per_page({**ingest, "c.pdf": {"ms": 1, "pages": 10, "steps": slides}})
+    assert with_slides["text"]["text index"] == approx(0.2)  # a PDF with nothing to embed is not a cheap text index
     assert out["image"] == approx({"rendering": 0.1, "image index": 0.4})
     assert set(out["mix"]) == {"rendering", "text extraction", "text index", "image index"}
 
