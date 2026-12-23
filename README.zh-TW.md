@@ -42,6 +42,27 @@
 
 **圖 2.** 一個 FastAPI 服務（rag-api）負責 ingest、三種流程與每個對話的儲存；所有模型呼叫都經過 LiteLLM，記錄 token 與延遲。模型：Qwen4-35B-A3B（caption、rerank、回答）、bge-m3（文字 embedding）、gpt-oss-120b（評測用評分模型）在 H100 以 vLLM 提供；voyage-multimodal-3.5（圖片 embedding）經 OpenRouter API。
 
+## 案例
+
+以下三題取自[案例展示](https://minkuanishere.github.io/multi-rag-lab/)，每種輸入類型一題。每一欄是一種方法，由上到下依序是：
+- 各步驟與耗時。
+- 正確頁是否排第一（括號內為 rerank 前的名次）。
+- 排名前 5 的頁面，正確頁以綠框標示。
+- 回答與分數。
+- 成本：輸入↑ / 輸出↓ token、時間、模型呼叫次數。
+
+![文字題，投影片沒有文字層：Text RAG 顯示 no text found 就停止，Image 與 Mixed RAG 把第 1 頁排第一並答出 2](docs/figures/case-text.jpg)
+
+**圖 3. 文字題，文件沒有文字層**（`case_10`，d10-q01）。這份投影片是匯出成圖片的，Text RAG 沒有文字可以搜尋，立刻停止。Image 與 Mixed RAG 一開始把 logo 所在的頁面排在第 3 名，rerank 後排到第 1，兩者都正確數出 2 個黑色箭頭。
+
+![文字＋圖片題：三種方法都把第 12 頁排第一，但只有 Image 與 Mixed RAG 從圖中的公車讀出 179](docs/figures/case-text-image.jpg)
+
+**圖 4. 文字＋圖片題：找到頁面還不夠**（`case_06`，d06-q06）。三種方法都把第 12 頁排第一。Text RAG 只看得到頁面文字，文字裡列了兩條路線（179 與 199），所以它的回答被判定為無法回答。Image 與 Mixed RAG 看得到頁面圖片，從圖中的公車讀出 179。代價是它們用的輸入 token 是 Text RAG 的 2.4 到 3 倍。
+
+![純圖片題：查詢是一張裁切的照片；Image 與 Mixed RAG 答出第 1 頁，Text RAG 只把它排在第 5 名，沒有答出來](docs/figures/case-image.jpg)
+
+**圖 5. 純圖片題：「這張圖在哪一頁？」**（`case_06`，d06-q08）。查詢圖片是從第 1 頁截出的歡迎看板，答案就是頁碼。Text RAG 先把圖片轉成 caption 再搜尋，第 1 頁只排到第 5 名，不在送給生成模型的前 3 頁內。Image 與 Mixed RAG 都把第 1 頁排第一，並回答「Page 1」。
+
 ## 快速開始
 
 需要 Docker（含 compose）。

@@ -42,6 +42,22 @@ Upload a PDF, an HTML page or a URL, ask with text, an image or both, and watch 
 
 **Figure 2.** One FastAPI service (rag-api) runs ingest, the three pipelines and per-session storage; every model call goes through LiteLLM, which records tokens and latency. Models: Qwen4-35B-A3B (captions, rerank, answers), bge-m3 (text embedding), gpt-oss-120b (evaluation judge) on H100 with vLLM, and voyage-multimodal-3.5 (image embedding) through the OpenRouter API.
 
+## Example cases
+
+Three questions from the [case demo](https://minkuanishere.github.io/multi-rag-lab/), one per input type. Each column is one method: its steps with their time, whether the gold page reached rank 1 (with its rank before rerank in brackets), the five pages it ranked first (gold page outlined in green), its answer, the score and its cost (input↑ / output↓ tokens, time, model calls).
+
+![Text question on a slide deck without a text layer: text RAG stops with "no text found", image and mixed RAG rank page 1 first and answer 2](docs/figures/case-text.jpg)
+
+**Figure 3. Text question, document without a text layer** (`case_10`, d10-q01). The slides are exported as images, so text RAG has nothing to search and stops at once. Image and mixed RAG retrieve the logo page at rank 3, rerank moves it to rank 1, and both count the two black arrows correctly.
+
+![Text + image question: all three methods rank page 12 first, but only image and mixed RAG read route 179 from the bus in the figure](docs/figures/case-text-image.jpg)
+
+**Figure 4. Text + image question: finding the page is not enough** (`case_06`, d06-q06). All three methods put page 12 first. Text RAG sees only the page text, which lists two services (179 and 199), so its answer is judged not answerable. Image and mixed RAG see the page image and read 179 from the bus in the figure. Image and mixed RAG used 2.4–3× the input tokens of text RAG.
+
+![Image-only question: the query is a cropped photo; image and mixed RAG answer page 1, text RAG finds the page only at rank 5 and does not answer](docs/figures/case-image.jpg)
+
+**Figure 5. Image-only question: "which page shows this image?"** (`case_06`, d06-q08). The query is a crop of the welcome sign on page 1, and the answer is that page number. Text RAG searches with a caption of the image and ranks page 1 only fifth, so page 1 is not among the three pages sent to the generator. Image and mixed RAG rank page 1 first and answer "Page 1".
+
 ## Quick start
 
 Requires Docker with compose.
