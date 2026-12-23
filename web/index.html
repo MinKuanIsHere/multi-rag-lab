@@ -13,7 +13,17 @@ document.documentElement.dataset.theme = savedTheme || (matchMedia("(prefers-col
 </script>
 </head>
 <body>
-<div id="banner" hidden>Read-only showcase — live chat runs locally (see Quick start). Evaluation data: MMLongBench-Doc, CC BY-NC 4.0.</div>
+<div id="banner" hidden>Demo: replays recorded runs of the 10 evaluation cases. Uploading files, new chats and live answers need the local service —
+  <a href="https://github.com/MinKuanIsHere/multi-rag-lab#quick-start" target="_blank" rel="noopener">Quick start</a>.
+  Evaluation data: MMLongBench-Doc, CC BY-NC 4.0.</div>
+<dialog id="demo-only">
+  <p><b>Demo only.</b> Uploading, asking and live streaming need the local service.
+  This page replays recorded runs of the 10 evaluation cases.</p>
+  <form method="dialog" class="dialog-actions">
+    <a class="btn" href="https://github.com/MinKuanIsHere/multi-rag-lab#quick-start" target="_blank" rel="noopener">Quick start ↗</a>
+    <button>Close</button>
+  </form>
+</dialog>
 <div id="app">
   <aside id="left">
     <div class="side-head">
@@ -35,7 +45,7 @@ document.documentElement.dataset.theme = savedTheme || (matchMedia("(prefers-col
     <header id="center-head">
       <button id="open-left" class="icon" title="Show sidebar" hidden>»</button>
       <h1 id="view-title"></h1>
-      <span id="replay-controls" hidden><button id="show-all">Show all</button></span>
+      <span id="replay-controls" hidden><span class="replay-note">Replay of a recorded run</span><button id="show-all">Show all</button></span>
       <span class="spacer"></span>
       <span id="report-langs" hidden><button data-lang="en">English</button><button data-lang="zh-TW">繁體中文</button></span>
       <button id="open-right" class="icon" title="Show files" hidden>Files «</button>

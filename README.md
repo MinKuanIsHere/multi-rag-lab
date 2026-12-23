@@ -7,7 +7,7 @@
 Upload a PDF, an HTML page or a URL, ask with text, an image or both, and watch **Text RAG, Image RAG and Mixed RAG** answer side by side, each step streamed with its time and tokens. A 100-question evaluation on MMLongBench-Doc then shows which method finds the right page, and at what cost.
 
 - **Report** (academic format, English and Traditional Chinese): [online](https://minkuanishere.github.io/multi-rag-lab/report.html) · in the repo: [`docs/report.html`](docs/report.html), [`docs/report.zh-TW.html`](docs/report.zh-TW.html) (download and open in a browser).
-- **Case demo** (read-only app with the 10 evaluation cases, replayed with ground truth): [online](https://minkuanishere.github.io/multi-rag-lab/) · in the repo: [`docs/index.html`](docs/index.html), one self-contained file.
+- **Case demo** (read-only app with the 10 evaluation cases, replayed with ground truth): [online](https://minkuanishere.github.io/multi-rag-lab/) · in the repo: [`docs/index.html`](docs/index.html), one self-contained file. The online demo only replays recorded runs: uploading files, new chats, asking and live streaming need the local service (see [Quick start](#quick-start)); those controls are marked *Local only*.
 
 ## Highlights
 

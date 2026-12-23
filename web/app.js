@@ -307,7 +307,7 @@ async function loadFiles() {
       : f.status === "failed" ? `failed: ${f.error || "unknown error"}` : `ready · ${fmtMs(f.ingest_ms || 0)}`;
     return h("li", {},
       h("div", { class: "fname" }, h("span", {}, f.name),
-        h("button", { class: "icon", title: "Delete", disabled: source.readOnly, onclick: () => deleteFile(f.id) }, "×")),
+        h("button", { class: "icon", title: "Delete", onclick: source.readOnly ? demoOnly : () => deleteFile(f.id) }, "×")),
       h("div", { class: "fmeta" }, `${fmtSize(f)} · ${f.pages ?? "?"} pages`),
       h("div", { class: `fmeta fstatus ${f.status}` }, status));
   }));
@@ -316,6 +316,11 @@ async function loadFiles() {
 }
 
 // ---------------------------------------------------------------- live actions
+function demoOnly(e) {
+  e.preventDefault();  // also stops a label from opening the file picker
+  $("#demo-only").showModal();
+}
+
 async function newChat() {
   const { id } = await source.createCase();
   location.hash = `case=${id}`;
@@ -421,15 +426,16 @@ function init() {
   if (source.readOnly) {
     document.body.classList.add("showcase");
     $("#banner").hidden = false;
-    for (const el of ["#new-chat", "#q-text", "#q-image", "#upload", "#add-url"].map($)) {
-      el.disabled = true;
-      el.title = "Read-only showcase — run the project locally to chat";
+    // controls stay visible and clickable; each click explains that it needs the local service
+    for (const el of [$("#new-chat"), $("#add-url"), $("#q-image").closest("label"), $("#upload").closest("label")]) {
+      el.classList.add("local-only");
+      el.title = "Local only — needs the local service";
+      el.onclick = demoOnly;
     }
-    document.querySelectorAll("#composer button, #composer .btn, #dropzone .btn").forEach((el) => {
-      el.disabled = true;
-      el.classList.add("disabled");
-    });
-    $("#q-text").placeholder = "Read-only showcase — live chat runs locally (see Quick start)";
+    $("#composer").onsubmit = demoOnly;
+    $("#dropzone").ondragover = (e) => e.preventDefault();
+    $("#dropzone").ondrop = demoOnly;
+    $("#q-text").placeholder = "Demo: type a question and press Send (answers need the local service)";
   } else {
     $("#new-chat").onclick = newChat;
     $("#composer").onsubmit = ask;

@@ -62,7 +62,9 @@ def test_vendor_scripts_local():
     for name in VENDOR:
         assert f'src="/static/vendor/{name}"' in index
         assert (WEB / "vendor" / name).stat().st_size > 10_000
-    assert not re.search(r'(src|href)="https?://', index)
+    assert not re.search(r'src="https?://', index)
+    links = set(re.findall(r'href="(https?://[^"]*)"', index))
+    assert links == {"https://github.com/MinKuanIsHere/multi-rag-lab#quick-start"}  # the only outside link
 
 
 def test_model_output_is_sanitized():
@@ -98,3 +100,15 @@ def test_ground_truth_copy_present():
     js = (WEB / "app.js").read_text()
     for text in ("Ground truth", "gold at rank", "gold not in top 5"):
         assert text in js
+
+
+def test_showcase_controls_explain_local_only():
+    # in the read-only showcase every live control stays clickable and opens the "Demo only" dialog
+    index = (WEB / "index.html").read_text()
+    app = (WEB / "app.js").read_text()
+    assert '<dialog id="demo-only">' in index and "Replay of a recorded run" in index
+    readonly = app.split('document.body.classList.add("showcase");')[1].split("} else {")[0]
+    for hook in ('"#new-chat"', '"#add-url"', '"#q-image"', '"#upload"', '"#composer"', '"#dropzone"'):
+        assert hook in readonly, hook
+    assert "disabled = true" not in readonly
+    assert "showModal()" in app and "source.readOnly ? demoOnly" in app

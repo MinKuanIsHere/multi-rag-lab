@@ -82,7 +82,7 @@ def test_thumbnails_and_files_embedded(store, tmp_path):
 
 def test_attribution_and_banner(store, tmp_path):
     html = _fixture(store, tmp_path)
-    assert "CC BY-NC 4.0" in html and "Read-only showcase" in html
+    assert "CC BY-NC 4.0" in html and "Demo: replays recorded runs" in html and '<dialog id="demo-only">' in html
 
 
 def test_size_reasonable(store, tmp_path):

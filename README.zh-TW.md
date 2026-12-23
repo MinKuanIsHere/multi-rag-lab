@@ -7,7 +7,7 @@
 上傳 PDF、HTML 或網址，用文字、圖片或兩者提問，就能看到 **Text RAG、Image RAG 與 Mixed RAG** 並排作答，每一步都即時顯示耗時與 token。再以 MMLongBench-Doc 的 100 題評測，看哪種方法找得到正確頁面、代價又是多少。
 
 - **報告**（學術格式，英文與繁體中文）：[線上版（繁中）](https://minkuanishere.github.io/multi-rag-lab/report.zh-TW.html)、[線上版（英文）](https://minkuanishere.github.io/multi-rag-lab/report.html) · repo 內：[`docs/report.zh-TW.html`](docs/report.zh-TW.html)、[`docs/report.html`](docs/report.html)（下載後用瀏覽器開啟）。
-- **案例展示**（唯讀的平台，含 10 個評測 case，附 ground truth 重播）：[線上版](https://minkuanishere.github.io/multi-rag-lab/) · repo 內：[`docs/index.html`](docs/index.html)，單一獨立檔案。
+- **案例展示**（唯讀的平台，含 10 個評測 case，附 ground truth 重播）：[線上版](https://minkuanishere.github.io/multi-rag-lab/) · repo 內：[`docs/index.html`](docs/index.html)，單一獨立檔案。線上版只重播已記錄的執行過程；上傳檔案、新增對話、提問與即時串流需要啟動本機服務（見[快速開始](#快速開始)），介面上這些按鈕標示為 *Local only*。
 
 ## 重點
 
