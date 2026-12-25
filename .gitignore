@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 exports/
 .superpowers/
+docs/management/
