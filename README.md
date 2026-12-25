@@ -7,7 +7,7 @@
 Upload a PDF, an HTML page or a URL, ask with text, an image or both, and watch **Text RAG, Image RAG and Mixed RAG** answer side by side, each step streamed with its time and tokens. A 100-question evaluation on MMLongBench-Doc then shows which method finds the right page, and at what cost.
 
 - **Report** (academic format, English and Traditional Chinese): [online](https://minkuanishere.github.io/multi-rag-lab/report.html) · in the repo: [`docs/report.html`](docs/report.html), [`docs/report.zh-TW.html`](docs/report.zh-TW.html) (download and open in a browser).
-- **Case demo** (read-only app with the 10 evaluation cases, replayed with ground truth): [online](https://minkuanishere.github.io/multi-rag-lab/) · in the repo: [`docs/index.html`](docs/index.html), one self-contained file. The online demo only replays recorded runs: uploading files, new chats, asking and live streaming need the local service (see [Quick start](#quick-start)); those controls are marked *Local only*.
+- **Case demo** (read-only app with the 10 evaluation cases, replayed with ground truth): [online](https://minkuanishere.github.io/multi-rag-lab/) · in the repo: [`docs/index.html`](docs/index.html), one self-contained file. The online demo only replays recorded runs: uploading files, new chats, asking and live streaming need the local service (see [Quick start](#quick-start)); those controls are marked *Local only*. Each case also has an **Embedding map** tab: the PDF's stored vectors in 2D, with the questions and the pages they retrieved.
 
 ## Highlights
 
@@ -76,6 +76,8 @@ Reproduce the evaluation (downloads the MMLongBench-Doc PDFs, spends API tokens,
 docker compose run --rm --no-deps rag-api python -m eval.goldset
 docker compose run --rm rag-api python -m eval.run_eval --rounds 3
 docker compose run --rm --no-deps rag-api python -m eval.report      # -> docs/report.html
+docker compose run --rm rag-api python -m eval.question_vectors      # optional, paid: question vectors for the Embedding map tab
+docker compose run --rm --no-deps rag-api python -m eval.embedding_map   # optional, needs the line above
 docker compose run --rm --no-deps rag-api python -m eval.showcase    # -> docs/index.html
 ```
 

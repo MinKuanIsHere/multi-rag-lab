@@ -233,9 +233,18 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 
 ### 5.3 唯讀展示版（GitHub Pages）
 
-- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 4 MB）：同一套介面的靜態模式，內含 overview 頁、中英兩份報告與 10 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI。
+- `python -m eval.showcase` 產生**單一獨立檔案** `docs/index.html`（約 11 MB）：同一套介面的靜態模式，內含 overview 頁、中英兩份報告與 10 個評測 case（第 1 輪，含 ground truth），縮圖為 400 px 的 JPEG data URI（只在 embedding map 出現的頁面為 320 px）。
 - 對話、上傳、URL、New chat 皆停用，上方橫幅寫明「Read-only showcase — live chat runs locally」。點開 case 會依原時間重播（可按「Show all」直接顯示全部）。
+- 每個評測 case 有兩個分頁：**Answers**（重播，預設）與 **Embedding map**（`#case=5&tab=map`），說明見下。
 - 不包含自己開的對話。評測縮圖來自 MMLongBench（CC BY-NC 4.0），橫幅註明出處。
+
+**Embedding map。** 顯示這份 PDF 存進 vector store 的向量：文字索引一點是一個 chunk，圖片索引一點是一頁。兩者是不同的向量空間，所以分成兩張圖。10 題問題以星號表示；選到的那一題連線到評測檢索到的前 5 頁並標上名次，正確頁加圓環。下方表格列出紀錄的相似度與 rerank 後的名次。
+
+- **數字來源**：名次、前 5 名相似度與 rerank 順序都來自紀錄的事件。評測沒有記錄問題的向量，所以由 `eval.question_vectors` 用與 pipeline 相同的組合邏輯重算一次（2026-12-25，只跑一次）。沒有附圖的問題，重算的相似度與紀錄相差在 0.0001 以內。附圖的問題在文字索引需要 caption，caption 是重新產生的，相似度最多相差 0.05，頁面上有註明。
+- **位置**：`eval.embedding_map` 用 t-SNE（numpy，固定 seed）排列圓點。星號放在「周圍的點最符合該題最相似的點」的位置。
+- **2D 距離不等於相似度**：離星號最近的 5 點中，屬於最相似 5 點的比例為 60.5%（文字索引，chunk 超過 5 個的 4 份文件，40 題）與 71.8%（圖片索引，100 題）。星號位置就是以這個比例最大為目標選出來的，所以它描述的是這張圖，不是獨立的驗證；只用 t-SNE 的目標函數時約為 49% 與 60%。頁面直接寫出這些比例，並說明以名次和相似度為準。
+- `python -m eval.embedding_map --check` 會比對 `docs/index.html` 與資料庫，有任何差異時 exit code 為 1。
+- 這個分頁需要 `data/eval/embedding_map.json`；沒有這個檔案或在本機即時模式時不會顯示。
 
 ---
 
@@ -434,7 +443,10 @@ docker compose run --rm --no-deps rag-api python -m eval.report           # -> d
 
 ```bash
 docker compose run --rm --no-deps rag-api python -m eval.figures         # -> docs/figures/*.svg（架構圖；模型名稱取自 env）
-docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html（單一檔案，約 4 MB）
+docker compose run --rm rag-api python -m eval.question_vectors          # 只有 embedding map 需要；付費，已完成的題目會略過
+docker compose run --rm --no-deps rag-api python -m eval.embedding_map   # -> data/eval/embedding_map.json（免費）
+docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html（單一檔案，約 11 MB）
+docker compose run --rm --no-deps rag-api python -m eval.embedding_map --check
 ```
 
 commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a branch → `main`、資料夾 `/docs`。

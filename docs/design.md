@@ -232,9 +232,18 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 
 ### 5.3 Read-only showcase (GitHub Pages)
 
-- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~4 MB): the same app in static mode with the overview page, both reports and the ten evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs.
+- `python -m eval.showcase` writes **one self-contained file**, `docs/index.html` (~11 MB): the same app in static mode with the overview page, both reports and the ten evaluation cases (round 1, with ground truth) embedded; thumbnails are 400 px JPEG data URIs (320 px for pages only the embedding map shows).
 - Chat, upload, URL and New chat are disabled and a banner says "Read-only showcase — live chat runs locally". Opening a case replays it with the recorded timing ("Show all" skips ahead).
+- Each evaluation case has two tabs: **Answers** (the replay, default) and **Embedding map** (`#case=5&tab=map`), described below.
 - Live sessions are not included. Evaluation thumbnails come from MMLongBench (CC BY-NC 4.0); the banner credits the source.
+
+**Embedding map.** It shows the vectors stored for the case's PDF: a dot is a chunk in the text index or a page in the image index. The two indexes are different vector spaces, so they get separate maps. The ten questions are stars; the selected one is linked to the five pages the evaluation retrieved, numbered by rank, with a ring around the correct page. A table lists the recorded similarities and the rank after rerank.
+
+- **Source of each number**: ranks, top-5 similarities and rerank order come from the recorded events. The question vectors were not recorded, so `eval.question_vectors` embedded the questions again (once, 2026-12-25) through the same request builders as the pipelines. For questions without an image the new similarities match the record within 0.0001. With an image, the text index needs a caption, which was generated again; there the similarities differ by up to 0.05, and the page says so.
+- **Layout**: `eval.embedding_map` places the dots with t-SNE (numpy, fixed seed). A star goes where the dots around it best match the question's most similar dots.
+- **2D distance is not similarity**: of the 5 dots nearest to a star, 60.5% (text index, 40 questions in the 4 documents with more than 5 chunks) and 71.8% (image index, 100 questions) are among its 5 most similar. The star position is chosen to maximise this share, so it describes the drawing; it is not an independent test. With the t-SNE objective alone the shares are about 49% and 60%. The page states the numbers and says to go by rank and similarity.
+- `python -m eval.embedding_map --check` compares `docs/index.html` with the database and exits with 1 on any difference.
+- The tab needs `data/eval/embedding_map.json`; without it, and in live mode, it is not shown.
 
 ---
 
@@ -433,7 +442,10 @@ Evaluation cases appear in the History tagged `eval`; the report appears in the 
 
 ```bash
 docker compose run --rm --no-deps rag-api python -m eval.figures         # -> docs/figures/*.svg (diagrams; model names from env)
-docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html (single file, ~4 MB)
+docker compose run --rm rag-api python -m eval.question_vectors          # embedding map only; paid, skips questions already done
+docker compose run --rm --no-deps rag-api python -m eval.embedding_map   # -> data/eval/embedding_map.json (free)
+docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html (single file, ~11 MB)
+docker compose run --rm --no-deps rag-api python -m eval.embedding_map --check
 ```
 
 Commit `docs/index.html`, then on GitHub: Settings → Pages → Deploy from a branch → `main`, folder `/docs`.
