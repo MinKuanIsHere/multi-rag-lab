@@ -19,6 +19,7 @@ const liveSource = {
   listCases: () => api("/cases"),
   getCase: (id) => api(`/cases/${id}`),
   getFiles: (id) => api(`/cases/${id}/files`),
+  getMap: () => null,  // question vectors exist only for the evaluation cases, prepared by eval.embedding_map
   overview: async () => (await fetch("/overview")).text(),
   report: async (lang) => {
     const res = await fetch(lang === "zh-TW" ? "/report.zh-TW" : "/report");
@@ -47,6 +48,11 @@ const showcaseSource = STATIC && {
     return detail;
   },
   getFiles: async (id) => STATIC.files[id] || [],
+  getMap: (id) => {
+    const { cases, accuracy, models, thumbs } = STATIC.maps || { cases: {} };
+    return cases[id] ? { indexes: cases[id], accuracy, models,
+                         pageImage: (pageId) => STATIC.thumbs[`p${pageId}`] || thumbs[`p${pageId}`] } : null;
+  },
   overview: async () => STATIC.overview,
   report: async (lang) => STATIC.report[lang] || null,
 };
@@ -83,7 +89,9 @@ function lightbox(src) {
 }
 
 // ---------------------------------------------------------------- layout state
-const state = { caseId: null, timers: [], streams: [], filePoll: null };
+const state = { caseId: null, timers: [], streams: [], filePoll: null, map: null };
+// On a narrow screen the side panels lie over the content, so they start closed and the choice is not remembered.
+const narrow = () => matchMedia("(max-width: 720px)").matches;
 
 function setPanel(side, open) {
   if (side === "left") {
@@ -93,9 +101,9 @@ function setPanel(side, open) {
     $("#right").hidden = !open || !state.caseId;
     $("#open-right").hidden = open || !state.caseId;
   }
-  localStorage.setItem(`panel-${side}`, open ? "open" : "closed");
+  if (!narrow()) localStorage.setItem(`panel-${side}`, open ? "open" : "closed");
 }
-const panelOpen = (side) => localStorage.getItem(`panel-${side}`) !== "closed";
+const panelOpen = (side) => !narrow() && localStorage.getItem(`panel-${side}`) !== "closed";
 
 function stopActivity() {
   state.timers.forEach(clearTimeout);
@@ -244,10 +252,250 @@ function turnView(turn) {
   return { el, apply };
 }
 
+// ---------------------------------------------------------------- embedding map: one case's vectors in 2D
+function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) el.setAttribute(k, v);
+  el.append(...kids);
+  return el;
+}
+function starPath(x, y, r) {
+  const points = Array.from({ length: 10 }, (_, i) => {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5, reach = i % 2 ? r * 0.42 : r;
+    return `${(x + reach * Math.cos(angle)).toFixed(1)} ${(y + reach * Math.sin(angle)).toFixed(1)}`;
+  });
+  return `M${points.join("L")}Z`;
+}
+const percent = (share) => `${(share * 100).toFixed(1)}%`;
+const typeOf = (turn) => turn.eval.input_type;
+const questionText = (turn) => turn.query_text || "Which page shows this image? (image only)";
+
+const MAP_INDEXES = [["text", "Text index", "Text RAG", "chunk"], ["image", "Image index", "Image RAG", "page"]];
+const MAP_PAD = 30, MAP_REACH = 24;  // px: margin inside a plot; how far the pointer may be from a mark
+
+function mapView(detail, map) {
+  let current = detail.turns[0];
+
+  function recorded(item, method) {  // ranks and similarities come from the evaluation's own events
+    const stage = (name) => item.events.find((e) => e.type === "retrieval" && e.method === method && e.stage === name)?.pages || [];
+    return { top: stage("retrieve"), reranked: stage("rerank") };
+  }
+
+  function legend() {
+    const entry = (label, ...marks) => h("span", {}, svg("svg", { width: 20, height: 20, "aria-hidden": "true" }, ...marks), label);
+    const at = { cx: 10, cy: 10 };
+    return h("div", { class: "map-legend" },
+      entry("a stored vector (chunk or page)", svg("circle", { ...at, r: 4, class: "dot" })),
+      entry("selected question", svg("path", { d: starPath(10, 10, 9), class: "star current" })),
+      entry("other questions", svg("path", { d: starPath(10, 10, 7), class: "star" })),
+      entry("retrieved top 5, numbered by rank",
+            svg("circle", { cx: 6, cy: 10, r: 5, class: "hit text" }), svg("circle", { cx: 14, cy: 10, r: 5, class: "hit image" })),
+      entry("correct page", svg("circle", { ...at, r: 8, class: "gold-ring" })));
+  }
+
+  const picker = h("select", { id: "map-question", onchange: () => pick(detail.turns[picker.value]) },
+    detail.turns.map((t, i) => h("option", { value: i }, `${i + 1}. [${typeOf(t.turn)}] ${questionText(t.turn)}`)));
+  const about = h("div", { class: "map-question" });
+  const panels = MAP_INDEXES.map(([name, title, method, unit]) => {
+    const index = map.indexes[name];
+    const panel = { name, unit, index, plot: h("div", { class: "plot" }), below: h("div") };
+    panel.el = h("section", { class: "map-panel", "data-index": name, "aria-label": title },
+      h("h3", {}, title, h("span", { class: "method" }, method)),
+      index ? h("p", { class: "map-sub" }, `${index.dots.length} ${unit}s · ${map.models[name]} vectors`) : null,
+      index ? panel.plot
+        : h("p", { class: "map-none" }, "This PDF has no text layer, so its text index is empty and text RAG cannot answer."),
+      panel.below);
+    return panel;
+  });
+  const { text, image } = map.accuracy;
+  $("#map").replaceChildren(
+    h("p", { class: "map-note" }, h("b", {}, "2D distance is not similarity. "),
+      "Each map squeezes 1024 dimensions into two, so positions are approximate. A star stands where the dots around it best match "
+      + "its most similar ones, and still, of the 5 dots nearest to a star, on average only ",
+      h("b", {}, percent(text.share)), ` (text index, ${text.questions} questions) and `,
+      h("b", {}, percent(image.share)), ` (image index, ${image.questions} questions) are among its 5 most similar. `,
+      "Go by the rank numbers and similarities, not by distance."),
+    h("div", { class: "map-pick" }, h("label", { for: "map-question" }, "Question"), picker), about, legend(),
+    h("div", { class: "map-panels" }, panels.map((p) => p.el)),
+    h("p", { class: "map-sub" }, "Click a page dot to enlarge the page, or a star to select that question. Keyboard: Tab to a map, "
+      + "arrow keys to move between marks, Enter to open or select."));
+
+  function pick(item, refocus = null) {
+    current = item;
+    draw();
+    refocus?.plot.querySelector(".star.current").focus();
+  }
+
+  function drawPlot(panel) {
+    const { index, plot, name, unit } = panel;
+    const side = plot.clientWidth, span = side - 2 * MAP_PAD;
+    const place = ([x, y]) => ({ x: MAP_PAD + x * span, y: MAP_PAD + y * span });
+    const { top } = recorded(current, name), entry = index.questions[current.turn.id];
+    const gold = current.turn.eval.gold_pages;
+    const rankOfRow = new Map(entry.hits.map((row, i) => [row, i]));
+    const rankOfPage = new Map(top.map((p, i) => [p.page_id, i]));
+    const closest = (no) => index.dots.reduce((best, d, i) => (d.no === no && (best < 0 || entry.sims[i] > entry.sims[best]) ? i : best), -1);
+    const missedRows = new Set(entry.missed.filter((m) => m.rank).map((m) => closest(m.no)));
+    const dots = index.dots.map((d, row) => ({ ...place([d.x, d.y]), d, row, rank: rankOfRow.get(row),
+                                               gold: gold.includes(d.no) && (rankOfRow.has(row) || missedRows.has(row)) }));
+    const star = { ...place(entry.xy), item: current };
+    const others = detail.turns.filter((t) => t !== current).map((t) => ({ ...place(index.questions[t.turn.id].xy), item: t }));
+
+    const root = svg("svg", { viewBox: `0 0 ${side} ${side}`, role: "group",
+                              "aria-label": `Map of ${index.dots.length} ${unit} vectors; the table below lists the retrieved pages` });
+    const tip = h("div", { class: "map-tip", hidden: "" });
+
+    function describe(mark) {
+      if (mark.item) {
+        return { title: questionText(mark.item.turn), lines: [`${typeOf(mark.item.turn)} question${mark === star ? ", selected" : ""}`] };
+      }
+      const pageRank = rankOfPage.get(mark.d.page), lines = [];
+      if (mark.rank !== undefined) {
+        lines.push(`retrieval rank ${mark.rank + 1} · similarity ${top[mark.rank].score.toFixed(4)}`);
+      } else {
+        lines.push(`similarity ${entry.sims[mark.row].toFixed(4)} (recomputed)`);
+        if (pageRank !== undefined) lines.push(`page retrieved at rank ${pageRank + 1} through another chunk`);
+      }
+      if (gold.includes(mark.d.no)) lines.push("correct page");
+      return { title: `p.${mark.d.no}`, lines, quote: mark.d.text ? `${mark.d.text}…` : null, image: map.pageImage(mark.d.page) };
+    }
+    function showTip(mark) {
+      const { title, lines, quote, image: src } = describe(mark);
+      tip.replaceChildren(...[src ? h("img", { src, alt: "" }) : null,
+        h("div", {}, h("b", {}, title), lines.map((l) => h("div", {}, l)), quote ? h("div", { class: "quote" }, quote) : null)].filter(Boolean));
+      tip.hidden = false;
+      tip.style.left = `${Math.max(4, Math.min(mark.x + 14, side - tip.offsetWidth - 4))}px`;
+      tip.style.top = `${mark.y + 16 + tip.offsetHeight > side ? Math.max(4, mark.y - tip.offsetHeight - 14) : mark.y + 16}px`;
+    }
+    const hideTip = () => { tip.hidden = true; };
+    const activate = (mark, byKeyboard) => (mark.item ? pick(mark.item, byKeyboard ? panel : null) : lightbox(map.pageImage(mark.d.page)));
+
+    // drawn back to front: lines, plain dots, other questions, candidates, rings, the selected question, numbers
+    for (const m of dots) if (m.rank !== undefined) root.append(svg("line", { x1: star.x, y1: star.y, x2: m.x, y2: m.y, class: "link" }));
+    const draw1 = (mark, el) => { mark.el = el; root.append(el); };
+    for (const m of dots) if (m.rank === undefined) draw1(m, svg("circle", { cx: m.x, cy: m.y, r: 4, class: "dot" }));
+    for (const m of others) draw1(m, svg("path", { d: starPath(m.x, m.y, 8), class: "star" }));
+    for (const m of dots) if (m.rank !== undefined) draw1(m, svg("circle", { cx: m.x, cy: m.y, r: 6.5, class: "hit" }));
+    for (const m of dots) if (m.gold) root.append(svg("circle", { cx: m.x, cy: m.y, r: 10.5, class: "gold-ring" }));
+    draw1(star, svg("path", { d: starPath(star.x, star.y, 11), class: "star current" }));
+
+    const labelled = dots.filter((m) => m.rank !== undefined || m.gold).sort((a, b) => (a.rank ?? 9) - (b.rank ?? 9));
+    const taken = [star, ...others];
+    for (const m of labelled) {  // each label goes to the side with the most room
+      const label = m.rank !== undefined ? String(m.rank + 1) : `p.${m.d.no}`;
+      const reach = (m.gold ? 18 : 14) + 3 * (label.length - 1);
+      let best = null;
+      for (let i = 0; i < 8; i++) {
+        const x = m.x + reach * Math.cos((i * Math.PI) / 4), y = m.y + reach * Math.sin((i * Math.PI) / 4);
+        if (x < 10 || y < 10 || x > side - 10 || y > side - 10) continue;
+        const room = Math.min(40, ...[...labelled.filter((o) => o !== m), ...taken].map((o) => Math.hypot(o.x - x, o.y - y)));
+        if (!best || room > best.room) best = { x, y, room };
+      }
+      if (!best) continue;
+      taken.push(best);
+      root.append(svg("text", { x: best.x, y: best.y + 4, "text-anchor": "middle", "aria-hidden": "true" }, label));
+    }
+
+    // one tab stop per map; the arrow keys walk the questions, then the candidates by rank, then the other dots
+    const marks = [star, ...others, ...labelled, ...dots.filter((m) => !labelled.includes(m))];
+    marks.forEach((mark, i) => {
+      const { title, lines, quote } = describe(mark);
+      for (const [k, v] of Object.entries({ role: "button", tabindex: i ? -1 : 0, "aria-label": [title, ...lines, quote].filter(Boolean).join(", ") })) {
+        mark.el.setAttribute(k, v);
+      }
+      mark.el.addEventListener("focus", () => showTip(mark));
+      mark.el.addEventListener("blur", hideTip);
+      mark.el.addEventListener("keydown", (e) => {
+        const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: marks.length - 1 }[e.key];
+        if (to !== undefined) {
+          const next = marks[(to + marks.length) % marks.length].el;
+          mark.el.setAttribute("tabindex", -1);
+          next.setAttribute("tabindex", 0);
+          next.focus();
+        } else if (e.key === "Enter" || e.key === " ") {
+          activate(mark, true);
+        } else {
+          return;
+        }
+        e.preventDefault();
+      });
+    });
+    function nearest(e) {  // the closest mark, so small dots need no exact aim
+      const box = root.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+      const far = (m) => Math.hypot(m.x - x, m.y - y);
+      const mark = marks.reduce((a, b) => (far(b) < far(a) ? b : a));
+      return far(mark) <= MAP_REACH ? mark : null;
+    }
+    root.addEventListener("pointermove", (e) => {
+      const mark = nearest(e);
+      root.classList.toggle("over", !!mark);
+      if (mark) showTip(mark); else hideTip();
+    });
+    root.addEventListener("pointerleave", hideTip);
+    root.addEventListener("click", (e) => {
+      const mark = nearest(e);
+      if (mark) activate(mark, false);
+    });
+    plot.replaceChildren(root, tip);
+  }
+
+  function drawTable(panel) {
+    const { name, index } = panel, { top, reranked } = recorded(current, name);
+    const entry = index.questions[current.turn.id], gold = current.turn.eval.gold_pages;
+    const after = (no) => { const i = reranked.findIndex((p) => p.page_no === no); return i < 0 ? "not in top 5" : i + 1; };
+    const row = (rank, no, sim) => h("tr", { class: gold.includes(no) ? "gold" : null },
+      h("td", {}, rank), h("td", {}, `p.${no}${gold.includes(no) ? " ✓ correct" : ""}`), h("td", {}, sim), h("td", {}, after(no)));
+    const kids = [h("table", {},
+      h("thead", {}, h("tr", {}, ["Rank", "Page", "Similarity", "After rerank"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, top.map((p, i) => row(i + 1, p.page_no, p.score.toFixed(4))),
+        entry.missed.map((m) => row(m.rank ?? "—", m.no, m.sim === null ? "no text" : m.sim.toFixed(4)))))];
+    if (entry.missed.some((m) => m.rank)) {
+      kids.push(h("p", { class: "map-sub" }, `The evaluation recorded only the top ${top.length}; the correct page's rank and similarity `
+        + "below them are recomputed from the question vector."));
+    }
+    if (index.dots.length > 5) {
+      kids.push(h("p", { class: "map-sub" }, `For this question, ${entry.near} of the 5 dots nearest to the star are among its 5 most similar.`));
+    }
+    if (entry.caption !== undefined) {
+      kids.push(h("p", { class: "map-sub" }, "Text RAG searches with a caption of the question's image. That caption was not recorded, so it "
+        + "was generated again for this map and the star may be slightly off: ", h("q", {}, entry.caption)));
+    }
+    panel.below.replaceChildren(...kids);
+  }
+
+  function draw() {
+    const { turn } = current;
+    picker.value = detail.turns.indexOf(current);
+    const url = turn.query_image_url;
+    about.replaceChildren(...[
+      url ? h("button", { class: "map-image", title: "Enlarge the question's image", onclick: () => lightbox(url) }, h("img", { src: url, alt: "question image" })) : null,
+      h("span", {}, h("b", {}, "Correct page: "), turn.eval.gold_pages.map((p) => `p.${p}`).join(", "))].filter(Boolean));
+    for (const panel of panels) if (panel.index) { drawPlot(panel); drawTable(panel); }
+    width = $("#map").clientWidth;
+  }
+  let width = 0;
+  return { draw, resize: () => { if ($("#map").clientWidth !== width) draw(); } };
+}
+
+/** Show the tab named in the URL. The replay keeps running while the map is open. */
+function showCaseTab() {
+  const tab = state.map && /[#&]tab=map(&|$)/.test(location.hash) ? "map" : "answers";
+  $("#case-tabs").hidden = !state.map;
+  for (const b of document.querySelectorAll("#case-tabs button")) {
+    b.setAttribute("aria-selected", b.dataset.tab === tab);
+    b.tabIndex = b.dataset.tab === tab ? 0 : -1;
+  }
+  $("#turns").hidden = $("#composer").hidden = tab === "map";
+  $("#map").hidden = tab !== "map";
+  $("#replay-controls").hidden = tab === "map" || !source.readOnly || !$("#turns .turn");
+  if (tab === "map") state.map.draw();
+}
+
 // ---------------------------------------------------------------- a session
 async function openCase(id) {
   stopActivity();
   state.caseId = id;
+  state.map = null;
   showView("case", "");
   state.caseId = id;
   setPanel("right", panelOpen("right"));
@@ -258,6 +506,9 @@ async function openCase(id) {
   const views = detail.turns.map((t) => ({ view: turnView(t.turn), events: t.events, turn: t.turn }));
   $("#turns").replaceChildren(...views.map((v) => v.view.el));
   if (!views.length) $("#turns").append(h("p", { class: "empty" }, "Upload a PDF on the right, then ask a question."));
+  const map = source.getMap(id);
+  state.map = map && mapView(detail, map);
+  showCaseTab();
 
   if (source.readOnly) {
     let offset = 0;  // replay turns one after another with their recorded timing
@@ -265,7 +516,6 @@ async function openCase(id) {
       for (const e of events) state.timers.push(setTimeout(() => view.apply(e), offset + e.t_ms));
       offset += (events.length ? events[events.length - 1].t_ms : 0) + 600;
     }
-    $("#replay-controls").hidden = !views.length;
     $("#show-all").onclick = () => {
       stopActivity();
       $("#turns").replaceChildren(...views.map(({ turn, events }) => {
@@ -394,8 +644,12 @@ async function ask(ev) {
 // ---------------------------------------------------------------- wiring
 function route() {
   const m = location.hash.match(/case=(\d+)/);
-  if (m) openCase(Number(m[1]));
-  else if (location.hash === "#report") openReport();
+  if (narrow()) setPanel("left", false);  // it covers the view that was just chosen
+  if (m) {
+    const id = Number(m[1]);
+    if (id === state.caseId) showCaseTab();  // only the tab changed
+    else openCase(id);
+  } else if (location.hash === "#report") openReport();
   else openProject();
 }
 
@@ -421,6 +675,18 @@ function init() {
   $("#open-right").onclick = () => setPanel("right", true);
   setPanel("left", panelOpen("left"));
   $("#lightbox").onclick = () => { $("#lightbox").hidden = true; };
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#lightbox").hidden = true; });
+  const tabs = [...document.querySelectorAll("#case-tabs button")];
+  for (const b of tabs) {
+    b.onclick = () => { location.hash = `case=${state.caseId}${b.dataset.tab === "map" ? "&tab=map" : ""}`; };
+    b.onkeydown = (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const other = tabs.find((t) => t !== b);  // two tabs: either arrow goes to the other one
+      other.click();
+      other.focus();
+    };
+  }
+  new ResizeObserver(() => { if (!$("#map").hidden) state.map?.resize(); }).observe($("#map"));
   document.querySelectorAll("#report-langs button").forEach((b) => { b.onclick = () => openReport(b.dataset.lang); });
 
   if (source.readOnly) {
