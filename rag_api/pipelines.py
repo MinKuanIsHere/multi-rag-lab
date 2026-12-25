@@ -76,6 +76,18 @@ def image_query_content(query: Query) -> list[dict]:
            ([{"type": "text", "text": query.text}] if query.text else [])
 
 
+def page_text(page: dict, chunks: list[dict]) -> str:
+    """All chunks of one page (text RAG reads chunks, not the page), or its page text when it has none."""
+    own = [c["text"] for c in chunks if c["page_id"] == page["id"]]
+    return "\n".join(own) if own else (page["text"] or "")
+
+
+def answer_text(method: str, page: dict, chunks: list[dict]) -> str:
+    """The text of one page that text or mixed RAG gives the model when it answers; eval.showcase shows the same text."""
+    text = page_text(page, chunks) if method == "text" else (page["text"] or "")[:MIX_PAGE_TEXT_CHARS]
+    return f"[p.{page['page_no']}] {text}"
+
+
 class _Run:
     """One method's run: event emission, per-step timing and token accounting."""
 
@@ -150,22 +162,18 @@ class _Run:
             parts.append({"type": "text", "text": f"Query image (described): {self.caption_text}"})
         return parts
 
-    def page_text(self, pid: int) -> str:
-        chunks = [c["text"] for c in self.chunks if c["page_id"] == pid]
-        return "\n".join(chunks) if chunks else (self.pages[pid]["text"] or "")
-
     def evidence(self, pid: int, for_rerank: bool) -> list[dict]:
         """What this method shows of one page: text RAG text, image RAG the image, mixed RAG both."""
         page = self.pages[pid]
         width = config.RERANK_IMAGE_WIDTH if for_rerank else 1024
-        text_chars = {"text": 1500, "mix": 1000} if for_rerank else {"text": None, "mix": MIX_PAGE_TEXT_CHARS}
-        label = "" if for_rerank else f"[p.{page['page_no']}] "  # candidates are never labelled by page number
-        if self.method == "text":
-            return [{"type": "text", "text": label + self.page_text(pid)[:text_chars["text"]]}]
-        if self.method == "image":
-            return ([{"type": "text", "text": label.strip()}] if label else []) + [_image_part(page["image_path"], width)]
-        return [{"type": "text", "text": label + (page["text"] or "")[:text_chars["mix"]]},
-                _image_part(page["image_path"], width)]
+        if self.method == "image":  # candidates are never labelled by page number
+            label = [] if for_rerank else [{"type": "text", "text": f"[p.{page['page_no']}]"}]
+            return label + [_image_part(page["image_path"], width)]
+        if not for_rerank:
+            text = answer_text(self.method, page, self.chunks)
+        else:
+            text = page_text(page, self.chunks)[:1500] if self.method == "text" else (page["text"] or "")[:1000]
+        return [{"type": "text", "text": text}] + ([_image_part(page["image_path"], width)] if self.method == "mix" else [])
 
     async def page_refs_and_rerank(self) -> None:
         """Stages after retrieval: pages named in the question join the candidates, then the generator reranks."""

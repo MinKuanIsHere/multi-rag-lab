@@ -112,6 +112,20 @@ nav { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
 .thumb img { width: 60px; height: 78px; object-fit: cover; object-position: top; border: 2px solid var(--btn-line); border-radius: 5px; display: block; background: #fff; }
 .thumb.gold img { border-color: var(--good); }
 .thumb .ref { display: block; font-size: 10px; color: var(--link); }
+.given { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 8px; font-size: 12.5px; }
+.given summary { padding: 5px 8px; cursor: pointer; color: var(--muted); border-radius: 8px; }
+.given summary:hover { color: var(--ink); }
+.given summary:focus-visible, .given-pages:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+.given-note { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+.given > .given-note { margin: 0 8px 6px; }
+.given-pages { max-height: 360px; overflow-y: auto; border-top: 1px solid var(--line); }
+.given section { border-left: 3px solid transparent; padding: 0 8px 8px; }
+.given section + section { border-top: 1px solid var(--line); }
+.given section.gold { border-left-color: var(--good); }
+.given h4 { position: sticky; top: 0; margin: 0; padding: 6px 0; font-size: 12.5px; background: var(--card); }
+.given section.gold h4 { color: var(--good); }
+.given section .given-note { margin-bottom: 4px; }
+.given pre { margin: 0; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .steps li.muted { color: var(--muted); font-style: italic; }
 .answer { word-break: break-word; font-size: 13.5px; }
 .answer p { margin: 0 0 6px; }
