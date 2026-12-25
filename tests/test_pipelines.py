@@ -214,6 +214,23 @@ async def test_small_document(store):
         assert labels == ["[candidate 1]", "[candidate 2]", "[candidate 3]"]
 
 
+async def test_answer_text_is_what_the_answer_step_sends(store):
+    gw = FakeGateway()
+    case = await _case(store, gw, texts=("alpha " * 600, "bravo", ""), with_chunks=False)
+    first = store.list_pages(case)[0]
+    store.add_chunks(case, first["id"], ["alpha one", "alpha two"])
+    await index.build_case_index(store, gw, case)
+    await _run(store, gw, case, Query("bravo?", None))
+    chunks = store.list_chunks(case)
+    for m in ("text", "mix"):
+        call = next(c for c in gw.calls if c[3]["stage"] == "generate" and c[3]["method"] == m)
+        sent = {p["text"] for p in call[2][1]["content"] if p.get("text", "").startswith("[p.")}
+        texts = {p["page_no"]: pipelines.answer_text(m, p, chunks) for p in store.list_pages(case)}
+        assert texts[1] in sent and sent <= set(texts.values())
+        assert texts[2] == "[p.2] bravo" and texts[3] == "[p.3] "
+        assert texts[1] == ("[p.1] alpha one\nalpha two" if m == "text" else f"[p.1] {('alpha ' * 600)[:3000]}")
+
+
 async def test_image_only_question_text(store):
     gw = FakeGateway()
     case = await _case(store, gw)

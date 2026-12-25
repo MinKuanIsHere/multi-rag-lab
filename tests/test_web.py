@@ -137,6 +137,37 @@ def test_embedding_map_uses_the_method_colours():
     assert re.search(r"\.gold-ring \{[^}]*stroke: var\(--good\)", css)
 
 
+def test_page_text_block_only_in_the_showcase():
+    js = (WEB / "app.js").read_text()
+    assert "getTexts: () => null" in _section(js, "// live source start", "// live source end")
+    assert "function turnView(turn, texts = null)" in js
+    assert js.count("turnView(t.turn, texts)") == 1 and js.count("turnView(turn, texts)") == 1  # replay and "Show all"
+    assert "turnView({ query_text: text" in js  # a live question passes no texts
+
+
+def test_page_text_is_plain_text_and_survives_the_streamed_answer():
+    js = (WEB / "app.js").read_text()
+    block = _section(js, "function givenText(", "\n}\n")
+    assert "innerHTML" not in block and "renderMarkdown" not in block and 'h("details"' in block
+    assert "open:" not in block  # collapsed by default
+    assert "col.given" not in _section(js, "function flush(col)", "\n  }\n")  # streaming redraws only the answer
+    assert 'if (e.step === "generate")' in js and "col.given.append(givenText(" in js
+
+
+def test_page_text_block_says_what_is_missing():
+    js = (WEB / "app.js").read_text()
+    for copy in ("Page text given to the model", "This page has no text", "was cut", "also got the images of these pages",
+                 "did not record that caption", "no text layer, so the model got no page text, only the page images",
+                 "no text layer, so there was no page text to give the model"):
+        assert copy in js, copy
+
+
+def test_long_page_text_scrolls_inside_its_block():
+    css = (WEB / "style.css").read_text()
+    assert re.search(r"\.given-pages \{[^}]*max-height: \d+px[^}]*overflow-y: auto", css)
+    assert re.search(r"\.given pre \{[^}]*white-space: pre-wrap[^}]*overflow-wrap: anywhere", css)
+
+
 def test_showcase_controls_explain_local_only():
     # in the read-only showcase every live control stays clickable and opens the "Demo only" dialog
     index = (WEB / "index.html").read_text()

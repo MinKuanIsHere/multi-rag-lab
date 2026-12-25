@@ -20,6 +20,7 @@ const liveSource = {
   getCase: (id) => api(`/cases/${id}`),
   getFiles: (id) => api(`/cases/${id}/files`),
   getMap: () => null,  // question vectors exist only for the evaluation cases, prepared by eval.embedding_map
+  getTexts: () => null,  // the page texts are embedded only in the showcase
   overview: async () => (await fetch("/overview")).text(),
   report: async (lang) => {
     const res = await fetch(lang === "zh-TW" ? "/report.zh-TW" : "/report");
@@ -53,6 +54,7 @@ const showcaseSource = STATIC && {
     return cases[id] ? { indexes: cases[id], accuracy, models,
                          pageImage: (pageId) => STATIC.thumbs[`p${pageId}`] || thumbs[`p${pageId}`] } : null;
   },
+  getTexts: (id) => ({ ...STATIC.texts, noTextLayer: STATIC.texts.no_text_layer.includes(id) }),
   overview: async () => STATIC.overview,
   report: async (lang) => STATIC.report[lang] || null,
 };
@@ -171,18 +173,46 @@ async function openReport(lang = "en") {
 }
 
 // ---------------------------------------------------------------- one question: three columns
-function turnView(turn) {
+/** What the model read of the pages when it answered. Page texts are only ever added as text nodes, never parsed. */
+function givenText(method, ranking, gold, turn, texts) {
+  const pages = ranking.slice(0, texts.pages), mixed = method === "mix";
+  if (texts.noTextLayer) {
+    return h("p", { class: "given-note" }, `This PDF has no text layer, so the model got no page text, only the page images (${pages.length} pages).`);
+  }
+  const notes = [
+    mixed ? `The model also got the images of these pages${turn.query_image_url ? " and the question's image" : ""}.` : null,
+    !mixed && turn.query_image_url
+      ? "The model also got a caption of the question's image. The evaluation did not record that caption, so it is not shown." : null,
+  ].filter(Boolean);
+  return h("details", { class: "given" },
+    h("summary", {}, `Page text given to the model (${pages.length} pages)`),
+    notes.map((note) => h("p", { class: "given-note" }, note)),
+    h("div", { class: "given-pages", tabindex: 0, role: "region", "aria-label": "Page text given to the model" },
+      pages.map((p, i) => {
+        const key = `p${p.page_id}`, text = texts[method][key], correct = gold.includes(p.page_no);
+        return h("section", { class: correct ? "gold" : null },
+          h("h4", {}, `${i + 1}. p.${p.page_no}${correct ? " ✓ correct page" : ""}`),
+          text.trim() === `[p.${p.page_no}]`
+            ? h("p", { class: "given-note" }, "This page has no text. The model got only its page number"
+                + `${mixed ? " and its image" : ""}:`) : null,
+          mixed && texts.cut.includes(key)
+            ? h("p", { class: "given-note" }, `This page was cut: the model got only its first ${texts.mix_chars.toLocaleString("en-US")} characters.`) : null,
+          h("pre", {}, text));
+      })));
+}
+
+function turnView(turn, texts = null) {
   const ev = turn.eval || null;
   const cols = {};
   const columns = METHODS.map(([m, label]) => {
     const col = {
       steps: h("ul", { class: "steps" }), outcome: h("div", { class: "outcome" }), thumbs: h("div", { class: "thumbs" }),
-      answer: h("div", { class: "answer" }), score: h("div", { class: "score" }), totals: h("div", { class: "totals" }),
-      stepEls: {}, text: "", pending: null,
+      given: h("div"), answer: h("div", { class: "answer" }), score: h("div", { class: "score" }), totals: h("div", { class: "totals" }),
+      stepEls: {}, text: "", pending: null, ranking: [],
     };
     cols[m] = col;
     return h("div", { class: "col", "data-method": m }, h("h3", {}, label), col.steps, col.outcome, col.thumbs,
-             col.answer, col.score, col.totals);
+             col.given, col.answer, col.score, col.totals);
   });
   const inputType = turn.query_text && turn.query_image_url ? "text-image" : turn.query_image_url ? "image" : "text";
   const img = turn.query_image_url
@@ -220,13 +250,19 @@ function turnView(turn) {
       const li = h("li", {}, h("span", {}, `… ${e.step}`), h("span", {}, ""));
       col.stepEls[e.step] = li;
       col.steps.append(li);
-      if (e.step === "generate") col.answer.classList.add("streaming");
+      if (e.step === "generate") {
+        col.answer.classList.add("streaming");
+        if (texts && e.method !== "image") {
+          col.given.append(givenText(e.method, col.ranking, ev ? ev.gold_pages : [], turn, texts));
+        }
+      }
     } else if (e.type === "step_end") {
       const li = col.stepEls[e.step];
       li.firstChild.textContent = `✓ ${e.step}`;
       li.lastChild.textContent = fmtMs(e.ms);
     } else if (e.type === "retrieval") {  // one event per stage; the latest stage is what the method uses
       const gold = ev ? ev.gold_pages : [];
+      col.ranking = e.pages;
       if (e.refs) col.refs = new Set(e.refs);
       col.thumbs.replaceChildren(...e.pages.map((p) =>
         h("div", { class: `thumb${gold.includes(p.page_no) ? " gold" : ""}`,
@@ -240,6 +276,9 @@ function turnView(turn) {
       if (!col.pending) col.pending = setTimeout(() => flush(col), 100);
     } else if (e.type === "error") {
       col.steps.append(h("li", { class: "error" }, h("span", {}, `× ${e.step || ""}`), h("span", {}, "")));
+      if (texts?.noTextLayer && e.method === "text") {
+        col.given.append(h("p", { class: "given-note" }, "This PDF has no text layer, so there was no page text to give the model."));
+      }
       col.text += `${col.text ? "\n\n" : ""}**Error:** ${e.message}`;
       flush(col);
     } else if (e.type === "done") {
@@ -503,7 +542,8 @@ async function openCase(id) {
   if (id !== state.caseId) return;  // another session was opened while this one loaded
   if (!detail) return openProject();
   $("#view-title").textContent = detail.case.title;
-  const views = detail.turns.map((t) => ({ view: turnView(t.turn), events: t.events, turn: t.turn }));
+  const texts = source.getTexts(id);
+  const views = detail.turns.map((t) => ({ view: turnView(t.turn, texts), events: t.events, turn: t.turn }));
   $("#turns").replaceChildren(...views.map((v) => v.view.el));
   if (!views.length) $("#turns").append(h("p", { class: "empty" }, "Upload a PDF on the right, then ask a question."));
   const map = source.getMap(id);
@@ -519,7 +559,7 @@ async function openCase(id) {
     $("#show-all").onclick = () => {
       stopActivity();
       $("#turns").replaceChildren(...views.map(({ turn, events }) => {
-        const v = turnView(turn);
+        const v = turnView(turn, texts);
         events.forEach(v.apply);
         return v.el;
       }));
