@@ -238,6 +238,13 @@ results (turn_id, method, answer, retrieved_pages_json, steps_json, tokens_in, t
 - 每個評測 case 有兩個分頁：**Answers**（重播，預設）與 **Embedding map**（`#case=5&tab=map`），說明見下。
 - 不包含自己開的對話。評測縮圖來自 MMLongBench（CC BY-NC 4.0），橫幅註明出處。
 
+**交給模型的頁面文字。** Answers 分頁的 Text RAG 與 Mixed RAG，縮圖下方有一個預設收合的區塊，依 rerank 後的名次列出模型作答時讀到的 3 頁文字，與送出的內容逐字相同（純文字，包含 `[p.N]` 標籤）。重播時在 `generate` 步驟開始時出現。
+
+- 區塊也會寫明只看文字看不出來的事：沒有文字的頁面、Mixed RAG 被切到 3,000 個字元的頁面、Mixed RAG 同時收到的圖片，以及 Text RAG 在附圖題收到的 caption（評測沒有記錄，所以無法顯示）。沒有文字層的 case 改成顯示一句說明。
+- 文字由紀錄的 rerank 名次重建，使用 `rag_api/pipelines.py` 的 `answer_text`，也就是 pipeline 本身使用的函式，每頁每種方法只存一次。
+- `python -m eval.showcase --check` 會用假的模型執行 pipeline 的作答步驟，把送出的訊息與 `docs/index.html` 比對，有任何差異時 exit code 為 1。它不呼叫任何 API，並在 `rag.db` 的暫存複本上執行。
+- 本機即時模式不顯示這個區塊。
+
 **Embedding map。** 顯示這份 PDF 存進 vector store 的向量：文字索引一點是一個 chunk，圖片索引一點是一頁。兩者是不同的向量空間，所以分成兩張圖。10 題問題以星號表示；選到的那一題連線到評測檢索到的前 5 頁並標上名次，正確頁加圓環。下方表格列出紀錄的相似度與 rerank 後的名次。
 
 - **數字來源**：名次、前 5 名相似度與 rerank 順序都來自紀錄的事件。評測沒有記錄問題的向量，所以由 `eval.question_vectors` 用與 pipeline 相同的組合邏輯重算一次（2026-12-25，只跑一次）。沒有附圖的問題，重算的相似度與紀錄相差在 0.0001 以內。附圖的問題在文字索引需要 caption，caption 是重新產生的，相似度最多相差 0.05，頁面上有註明。
@@ -447,6 +454,7 @@ docker compose run --rm rag-api python -m eval.question_vectors          # 只�
 docker compose run --rm --no-deps rag-api python -m eval.embedding_map   # -> data/eval/embedding_map.json（免費）
 docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html（單一檔案，約 11 MB）
 docker compose run --rm --no-deps rag-api python -m eval.embedding_map --check
+docker compose run --rm --no-deps rag-api python -m eval.showcase --check
 ```
 
 commit `docs/index.html` 後，到 GitHub：Settings → Pages → Deploy from a branch → `main`、資料夾 `/docs`。

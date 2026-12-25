@@ -237,6 +237,13 @@ Plain HTML + JS + SSE, no build step; marked and DOMPurify are vendored in `web/
 - Each evaluation case has two tabs: **Answers** (the replay, default) and **Embedding map** (`#case=5&tab=map`), described below.
 - Live sessions are not included. Evaluation thumbnails come from MMLongBench (CC BY-NC 4.0); the banner credits the source.
 
+**Page text given to the model.** On the Answers tab, Text RAG and Mixed RAG have a collapsed block below the thumbnails. It holds the text of the three pages the model read when it answered, in rerank order and character for character (plain text, `[p.N]` label included). During the replay it appears when the `generate` step starts.
+
+- The block also says what the text alone does not show: pages without text, Mixed RAG pages cut to 3,000 characters, the images Mixed RAG also gets, and the caption Text RAG gets for a question with an image (not recorded, so not shown). Cases without a text layer show one sentence instead.
+- The texts are rebuilt from the recorded rerank order with `answer_text` in `rag_api/pipelines.py`, the function the pipeline itself uses, and stored once per page and method.
+- `python -m eval.showcase --check` runs the pipeline's answer step with a stand-in for the model, compares the messages it sends with `docs/index.html`, and exits with 1 on any difference. It calls no API and works on a temporary copy of `rag.db`.
+- Live mode does not show the block.
+
 **Embedding map.** It shows the vectors stored for the case's PDF: a dot is a chunk in the text index or a page in the image index. The two indexes are different vector spaces, so they get separate maps. The ten questions are stars; the selected one is linked to the five pages the evaluation retrieved, numbered by rank, with a ring around the correct page. A table lists the recorded similarities and the rank after rerank.
 
 - **Source of each number**: ranks, top-5 similarities and rerank order come from the recorded events. The question vectors were not recorded, so `eval.question_vectors` embedded the questions again (once, 2026-12-25) through the same request builders as the pipelines. For questions without an image the new similarities match the record within 0.0001. With an image, the text index needs a caption, which was generated again; there the similarities differ by up to 0.05, and the page says so.
@@ -446,6 +453,7 @@ docker compose run --rm rag-api python -m eval.question_vectors          # embed
 docker compose run --rm --no-deps rag-api python -m eval.embedding_map   # -> data/eval/embedding_map.json (free)
 docker compose run --rm --no-deps rag-api python -m eval.showcase        # -> docs/index.html (single file, ~11 MB)
 docker compose run --rm --no-deps rag-api python -m eval.embedding_map --check
+docker compose run --rm --no-deps rag-api python -m eval.showcase --check
 ```
 
 Commit `docs/index.html`, then on GitHub: Settings → Pages → Deploy from a branch → `main`, folder `/docs`.
