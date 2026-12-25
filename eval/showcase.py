@@ -14,10 +14,12 @@ from rag_api.gateway import image_data_url
 from rag_api.models import model_specs
 from rag_api.store import Store
 
+from . import embedding_map
 from .overview import from_dir
 
 OUT = Path("docs/index.html")
 THUMB_WIDTH, THUMB_QUALITY = 400, 70
+MAP_THUMB_WIDTH, MAP_THUMB_QUALITY = 320, 60
 FILE_FIELDS = ("id", "name", "kind", "size_bytes", "pages", "ingest_ms", "status", "progress", "error")
 
 
@@ -44,6 +46,17 @@ def _embed_images(store: Store, case_id: int, detail: dict, cache: dict[str, str
     return detail
 
 
+def _maps(store: Store, eval_dir: Path, thumbs: dict[str, str]) -> dict:
+    """The embedding maps, when eval.embedding_map has been run, plus smaller thumbnails of the pages no ranking shows."""
+    path = eval_dir / embedding_map.FILE
+    if not path.exists():
+        return {}
+    maps = json.loads(path.read_text())
+    extra = {f"p{p['id']}": image_data_url(Path(p["image_path"]), max_width=MAP_THUMB_WIDTH, quality=MAP_THUMB_QUALITY)
+             for case_id in maps["cases"] for p in store.list_pages(int(case_id)) if f"p{p['id']}" not in thumbs}
+    return {"maps": {**maps, "thumbs": extra}}
+
+
 def build_showcase(store: Store, eval_dir: Path, overview: str) -> str:
     cache: dict[str, str] = {}
     thumbs: dict[str, str] = {}
@@ -52,7 +65,7 @@ def build_showcase(store: Store, eval_dir: Path, overview: str) -> str:
     report = {lang: (eval_dir / name).read_text() if (eval_dir / name).exists() else None
               for lang, name in (("en", "report.html"), ("zh-TW", "report.zh-TW.html"))}
     data = {"overview": overview, "report": report, "cases": cases, "thumbs": thumbs,
-            "files": {str(c["case"]["id"]): c["files"] for c in cases}}
+            "files": {str(c["case"]["id"]): c["files"] for c in cases}, **_maps(store, eval_dir, thumbs)}
     # Escape every "<" so no embedded text (reports, answers) can end or reopen this script block.
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
 

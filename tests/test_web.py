@@ -102,6 +102,41 @@ def test_ground_truth_copy_present():
         assert text in js
 
 
+def _section(js, start, end):
+    return js[js.index(start):js.index(end, js.index(start))]
+
+
+def test_embedding_map_tab_only_with_map_data():
+    index, js = (WEB / "index.html").read_text(), (WEB / "app.js").read_text()
+    assert re.search(r'<div id="case-tabs" role="tablist"[^>]* hidden>', index)
+    for tab, label in (("answers", "Answers"), ("map", "Embedding map")):
+        assert re.search(rf'<button id="tab-{tab}" role="tab"[^>]*>{label}</button>', index)
+    assert "getMap: () => null" in _section(js, "// live source start", "// live source end")  # live mode has no map
+    assert '$("#case-tabs").hidden = !state.map;' in js
+
+
+def test_switching_tabs_does_not_reopen_the_case():
+    # reopening would restart the replay
+    route = _section((WEB / "app.js").read_text(), "function route()", "function showTheme")
+    assert "if (id === state.caseId) showCaseTab();" in route and "else openCase(id);" in route
+    show_tab = _section((WEB / "app.js").read_text(), "function showCaseTab()", "\n}\n")
+    assert "stopActivity" not in show_tab and "replaceChildren" not in show_tab
+
+
+def test_embedding_map_says_what_to_trust():
+    js = (WEB / "app.js").read_text()
+    for copy in ("2D distance is not similarity", "Go by the rank numbers and similarities", "generated again",
+                 "no text layer", "not in top 5"):
+        assert copy in js, copy
+
+
+def test_embedding_map_uses_the_method_colours():
+    css = (WEB / "style.css").read_text()
+    assert '.map-panel[data-index="text"] { --mark: var(--text-c); }' in css
+    assert '.map-panel[data-index="image"] { --mark: var(--image-c); }' in css
+    assert re.search(r"\.gold-ring \{[^}]*stroke: var\(--good\)", css)
+
+
 def test_showcase_controls_explain_local_only():
     # in the read-only showcase every live control stays clickable and opens the "Demo only" dialog
     index = (WEB / "index.html").read_text()

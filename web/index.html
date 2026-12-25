@@ -57,7 +57,12 @@ document.documentElement.dataset.theme = savedTheme || (matchMedia("(prefers-col
       <p id="no-report" class="empty" hidden></p>
     </section>
     <section id="view-case" class="view" hidden>
+      <div id="case-tabs" role="tablist" aria-label="Views of this case" hidden>
+        <button id="tab-answers" role="tab" aria-controls="turns" data-tab="answers">Answers</button>
+        <button id="tab-map" role="tab" aria-controls="map" data-tab="map">Embedding map</button>
+      </div>
       <div id="turns"></div>
+      <div id="map" role="tabpanel" aria-labelledby="tab-map" hidden></div>
       <form id="composer">
         <span id="q-image-name"></span>
         <label class="btn attach" title="Attach an image (search by image)">🖼<input id="q-image" type="file" accept="image/*" hidden></label>

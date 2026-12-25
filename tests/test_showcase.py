@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import re
 
@@ -78,6 +80,24 @@ def test_thumbnails_and_files_embedded(store, tmp_path):
     assert data["files"][case_id][0]["size_bytes"] == 1234 and "origin" not in data["files"][case_id][0]
     assert data["overview"].startswith("<h1>multi-rag-lab") and "readme" not in data
     assert "English report" in data["report"]["en"] and "zh report" in data["report"]["zh-TW"]
+
+
+def test_no_map_without_its_data(store, tmp_path):
+    assert "maps" not in _data(_fixture(store, tmp_path))
+
+
+def test_map_embedded_with_smaller_thumbnails_for_the_other_pages(store, tmp_path):
+    before = _data(_fixture(store, tmp_path))
+    embedding_map = {"models": {}, "accuracy": {}, "cases": {"1": {"text": None, "image": {"dots": [], "questions": {}}}}}
+    (tmp_path / "eval" / "embedding_map.json").write_text(json.dumps(embedding_map))
+    data = _data(build_showcase(store, tmp_path / "eval", "<h1>multi-rag-lab</h1><p>overview text</p>"))
+    maps = data.pop("maps")
+    assert data == before  # the replay data does not change
+    thumbs = maps.pop("thumbs")
+    assert maps == embedding_map
+    assert list(thumbs) == ["p1"] and list(data["thumbs"]) == ["p2"]  # page 1 is in no ranking; no page is stored twice
+    width = lambda url: Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).width  # noqa: E731
+    assert width(thumbs["p1"]) < width(data["thumbs"]["p2"])
 
 
 def test_attribution_and_banner(store, tmp_path):
