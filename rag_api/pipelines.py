@@ -62,6 +62,20 @@ def _image_part(path: Path | str, max_width: int = 1024) -> dict:
     return {"type": "image_url", "image_url": {"url": image_data_url(Path(path), max_width=max_width)}}
 
 
+# What a question sends to the caption and embedding models; eval.question_vectors reuses these to embed it again.
+def caption_messages(image_path: Path) -> list[dict]:
+    return [{"role": "user", "content": [{"type": "text", "text": CAPTION_PROMPT}, _image_part(image_path)]}]
+
+
+def text_query(query: Query, caption: str) -> str:
+    return f"{query.text or ''}\n{caption}".strip()
+
+
+def image_query_content(query: Query) -> list[dict]:
+    return ([_image_part(query.image_path)] if query.image_path else []) + \
+           ([{"type": "text", "text": query.text}] if query.text else [])
+
+
 class _Run:
     """One method's run: event emission, per-step timing and token accounting."""
 
@@ -94,15 +108,13 @@ class _Run:
 
     async def caption(self) -> str:
         async with self.step("caption"):
-            msg = [{"role": "user", "content": [{"type": "text", "text": CAPTION_PROMPT},
-                                                 _image_part(self.query.image_path)]}]
-            text, u = await self.gw.chat(msg, alias="gen", tags=self.tags("caption"))
+            text, u = await self.gw.chat(caption_messages(self.query.image_path), alias="gen", tags=self.tags("caption"))
             self.usage += u
         return text.strip()
 
     async def text_query(self) -> str:
         self.caption_text = await self.caption() if self.query.image_path else ""
-        return f"{self.query.text or ''}\n{self.caption_text}".strip()
+        return text_query(self.query, self.caption_text)
 
     async def embed_text_query(self, text: str):
         vecs, u = await self.gw.embed_text([text], tags=self.tags("embed_query"))
@@ -110,9 +122,7 @@ class _Run:
         return vecs[0]
 
     async def embed_image_query(self):
-        content = ([_image_part(self.query.image_path)] if self.query.image_path else []) + \
-                  ([{"type": "text", "text": self.query.text}] if self.query.text else [])
-        vecs, u = await self.gw.embed_multimodal([content], tags=self.tags("embed_query"))
+        vecs, u = await self.gw.embed_multimodal([image_query_content(self.query)], tags=self.tags("embed_query"))
         self.usage += u
         return vecs[0]
 
